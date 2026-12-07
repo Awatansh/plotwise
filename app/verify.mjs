@@ -3,6 +3,8 @@
 import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
 const url = process.argv[2] ?? 'http://localhost:4173/';
+// Never hang: fail loudly after 4 minutes.
+setTimeout(() => { console.log('WATCHDOG: suite exceeded 4 min'); process.exit(2); }, 240000);
 mkdirSync('shots', { recursive: true });
 const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const results = [];
@@ -62,7 +64,7 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
       light: !!m.getLight(),
     };
   });
-  kpi('K3a', 'Context buildings extruded with house style', style.color.includes('#eef0f6') && style.height.includes('"h"'), style.color);
+  kpi('K3a', 'Context buildings extruded with house style', style.color.includes('#5eead4') && style.height.includes('"h"'), style.color);
   kpi('K3b', 'Context buildings rendered on screen', style.n > 300, `${style.n} features`);
   kpi('K3c', 'Basemap flat buildings hidden (no doubles)', style.baseHidden);
   // Pixel check: area around plot should not be blank paper.
@@ -177,6 +179,44 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
   kpi('K14b', 'Main thread never blocked > 150 ms while dragging a corner', longDuringDrag < 150, `longest task ${longDuringDrag.toFixed(0)} ms`);
   kpi('K14', 'Median recompute < 300 ms (software GL, no GPU)', med < 300, `median ${med?.toFixed(0)} ms over ${tm.length} runs, max ${Math.max(...tm).toFixed(0)}`);
 
+  // K18: financials identities in the live app
+  await page.click('.tab[data-tab=finance]'); await settle(page);
+  const fz = await page.evaluate(() => { const p = window.__gm.fin; const sum = p.lines.reduce((s, l) => s + l.value, 0);
+    return { gdv: p.gdv, tdc: p.tdc, profit: p.profit, sum, kpis: document.querySelectorAll('#finance .kpi').length, land: p.land, plot: window.__gm.site.plotArea }; });
+  kpi('K18', 'Pro-forma: TDC = sum of lines, profit = GDV − TDC, land = plot/4 × price', Math.abs(fz.tdc - fz.sum) < 1 && Math.abs(fz.profit - (fz.gdv - fz.tdc)) < 1 && Math.abs(fz.land - fz.plot / 4 * 1e6) < 1 && fz.kpis >= 5, `GDV ${(fz.gdv/1e9).toFixed(2)}bn TDC ${(fz.tdc/1e9).toFixed(2)}bn`);
+  await page.screenshot({ path: 'shots/desktop-finance.png' });
+  // K19: editing an assumption updates profit live
+  const p0 = fz.profit;
+  await page.fill('#finance input[data-f=condoPrice]', '200000'); await settle(page);
+  const p1 = await page.evaluate(() => window.__gm.fin.profit);
+  kpi('K19', 'Changing sale price recomputes profit live', p1 < p0, `${(p0/1e6).toFixed(0)}m → ${(p1/1e6).toFixed(0)}m`);
+  await page.click('#finance [data-k=reset]'); await settle(page);
+  // K20: pitch one-pager
+  await page.click('.tab[data-tab=pitch]'); await settle(page);
+  const pitch = await page.locator('#pitchDoc').innerText();
+  kpi('K20', 'Pitch one-pager renders with live numbers', /m²/.test(pitch) && /฿/.test(pitch) && /Thesis/i.test(pitch), pitch.split('\n')[1]);
+  await page.screenshot({ path: 'shots/desktop-pitch.png' });
+  await page.click('.tab[data-tab=overview]'); await settle(page);
+  // K21: orbit rotates the camera, interaction stops it
+  const b0 = await page.evaluate(() => window.__gm.map.getBearing());
+  await page.click('#btnOrbit'); await page.waitForTimeout(900);
+  const b1 = await page.evaluate(() => window.__gm.map.getBearing());
+  await page.click('#btnOrbit');
+  kpi('K21', 'Orbit rotates the camera and toggles off', Math.abs(b1 - b0) > 3 && !(await page.evaluate(() => window.__gm.orbiting)), `${b0.toFixed(1)}° → ${b1.toFixed(1)}°`);
+  // K22: hover tooltip on a context building
+  const hp = await page.evaluate(() => { const m = window.__gm.map; const c = m.getCanvas(); for (let y = 120; y < c.clientHeight - 80; y += 25) for (let x = 120; x < c.clientWidth - 120; x += 25) { const h = m.queryRenderedFeatures([x, y], { layers: ['ctx'] }); if (h.length && !m.queryRenderedFeatures([x, y], { layers: ['design'] }).length) return { x, y }; } return null; });
+  const box = await page.locator('#map canvas').boundingBox();
+  if (hp) { await page.mouse.move(box.x + hp.x, box.y + hp.y); await page.waitForTimeout(250); }
+  const tipTxt = await page.evaluate(() => { const t = document.getElementById('tip'); return t.hidden ? '' : t.innerText; });
+  kpi('K22', 'Hovering a building shows its height', / m/.test(tipTxt), tipTxt);
+  // K23: colour toggle switches ramp ↔ neutral; design rise animation finishes at full scale
+  await page.locator('#colorCtx').uncheck();
+  const neutral = await page.evaluate(() => JSON.stringify(window.__gm.map.getPaintProperty('ctx', 'fill-extrusion-color')));
+  await page.locator('#colorCtx').check();
+  await page.click('#card-slab h3'); await page.waitForTimeout(1200);
+  const rise = await page.evaluate(() => JSON.stringify(window.__gm.map.getPaintProperty('design', 'fill-extrusion-height')));
+  await page.click('#card-tower h3'); await page.waitForTimeout(1100);
+  kpi('K23', 'Colour toggle works; design rise animation ends at scale 1', neutral.includes('#d9dce3') && /,1\]$/.test(rise), rise);
   await page.click('#btnView');
   kpi('K2', 'No page/console errors during desktop session', errors.length === 0, errors.slice(0, 3).join(' | '));
   await page.close();

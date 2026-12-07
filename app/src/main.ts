@@ -9,7 +9,10 @@ import { TerraDraw, TerraDrawPolygonMode, TerraDrawSelectMode } from 'terra-draw
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 import type { Site, SiteInput } from './engine/envelope';
 import { DEFAULT_PARAMS, towerPlate, type Design, type DesignKind, type DesignParams } from './engine/designs';
-import { area, ringEdges } from './engine/geom';
+import { area, distToLineM, ringEdges } from './engine/geom';
+import { renderFinance } from './ui/finance';
+import { copy, renderPitch } from './ui/pitch';
+import type { Proforma } from './finance/proforma';
 import { DEFAULT_ROW, FLOOR_HEIGHT, GENERAL, HIGH_RISE, PODIUM_FLOOR_HEIGHT, SOURCES, ZONE, type BuildingType } from './rules/pho5';
 
 // ---------- constants ----------
@@ -20,11 +23,11 @@ const MINOR = new Set(['residential', 'unclassified', 'living_street']);
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 const VIEW = { pitch: 58, bearing: -25 };
 const USER_ROAD_MAX = 250; // m from plot centroid; farther roads cannot govern the plot's height plane
-const C = { ink: '#1e1b4b', acc: '#ff5a36', brand: '#4f46e5', env: '#38bdf8', cut: '#f472b6', buildable: '#10b981', podium: '#312e81', bad: '#e11d48' } as const;
-// Context buildings: cool, quiet ramp by height so the design reads first.
-const CTX_COLOR = ['interpolate', ['linear'], ['get', 'h'], 0, '#eef0f6', 40, '#dfe3ee', 120, '#c9d0e2'];
-// Design floors: indigo podium → violet tower top.
-const DESIGN_COLOR = ['case', ['get', 'bad'], C.bad, ['get', 'podium'], C.podium, ['interpolate', ['linear'], ['get', 'top'], 0, '#4f46e5', 160, '#a78bfa']];
+const C = { ink: '#09090b', acc: '#ff6a3d', env: '#67e8f9', cut: '#f472b6', buildable: '#34d399', podium: '#c2410c', bad: '#ef4444', neutral: '#d9dce3' } as const;
+// Context buildings: colour ramp by height (mint → teal → blue → violet → pink). Toggle to neutral in View.
+const CTX_COLOR = ['interpolate', ['linear'], ['get', 'h'], 0, '#a7f3d0', 15, '#5eead4', 35, '#60a5fa', 70, '#818cf8', 110, '#c084fc', 160, '#f472b6'];
+// Design floors: burnt-orange podium → orange → amber at the top, so the scheme pops against cool context.
+const DESIGN_COLOR = ['case', ['get', 'bad'], C.bad, ['get', 'podium'], C.podium, ['interpolate', ['linear'], ['get', 'top'], 0, '#ff6a3d', 160, '#ffc861']];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fmt = (n: number, d = 0) => n.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
 
@@ -73,7 +76,7 @@ setTimeout(() => { if (!loaded) loaderFail('This is taking too long. Check your 
 maplibregl.setWorkerUrl(workerUrl); // bundlers move the module, so point MapLibre at its worker asset
 const map = new maplibregl.Map({
   container: 'map',
-  style: 'https://tiles.openfreemap.org/styles/positron',
+  style: 'https://tiles.openfreemap.org/styles/liberty',
   center: [100.5312, 13.7262], zoom: 15.6, pitch: 50, bearing: -20, maxPitch: 75,
   canvasContextAttributes: { antialias: true },
   attributionControl: { compact: true },
@@ -87,11 +90,11 @@ map.on('load', async () => {
   stage(1);
   // Declutter: drop basemap buildings (we draw our own) and POI / transit / house-number labels.
   for (const l of map.getStyle().layers) {
-    if (l.id.includes('building') || (l.type === 'symbol' && /poi|transit|aeroway|housenumber|place_other|water_name/.test(l.id)))
+    if (l.id.includes('building') || (l.type === 'symbol' && /poi|shield|one_way|airport|label_other|housenumber|aeroway/.test(l.id)))
       map.setLayoutProperty(l.id, 'visibility', 'none');
   }
   map.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.4, position: [1.3, 200, 40] });
-  map.setSky({ 'sky-color': '#c7d2fe', 'horizon-color': '#eef2ff', 'fog-color': '#f5f7fc', 'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.55 });
+  map.setSky({ 'sky-color': '#9fd4ff', 'horizon-color': '#ffe9d6', 'fog-color': '#f4efe8', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.6 });
   let b: FeatureCollection, r: FeatureCollection;
   try {
     [b, r] = await Promise.all([fetchJSON('./data/buildings.geojson'), fetchJSON('./data/roads.geojson')]);
@@ -109,19 +112,21 @@ map.on('load', async () => {
 
   map.addLayer({ id: 'ctx', type: 'fill-extrusion', source: 'ctx', paint: {
     'fill-extrusion-color': CTX_COLOR as any,
-    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.72, 'fill-extrusion-vertical-gradient': true } });
+    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.82, 'fill-extrusion-vertical-gradient': true } });
   map.addLayer({ id: 'roads-hit', type: 'line', source: 'roads', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 18 } });
-  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.brand, 'line-width': 4, 'line-opacity': 0.55 } });
-  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': C.buildable, 'fill-opacity': 0.3 } });
+  map.addLayer({ id: 'selroad-glow', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.acc, 'line-width': 16, 'line-opacity': 0.28, 'line-blur': 8 } });
+  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.acc, 'line-width': 3, 'line-dasharray': [2, 1.2] } });
+  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': C.buildable, 'fill-opacity': 0.4 } });
   map.addLayer({ id: 'front', type: 'line', source: 'front', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.acc, 'line-width': 5 } });
   map.addLayer({ id: 'design', type: 'fill-extrusion', source: 'design', paint: {
     'fill-extrusion-color': DESIGN_COLOR as any,
-    'fill-extrusion-height': ['-', ['get', 'top'], 0.4], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
+    'fill-extrusion-height': riseExpr(1).h, 'fill-extrusion-base': riseExpr(1).b, 'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
   map.addLayer({ id: 'env', type: 'fill-extrusion', source: 'env', paint: {
     'fill-extrusion-color': ['case', ['get', 'cut'], C.cut, C.env],
-    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.13 } });
+    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.18 } });
 
   map.on('click', 'roads-hit', onRoadClick);
+  setupMapFx();
   map.on('mouseenter', 'roads-hit', () => { if (!drawing()) map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'roads-hit', () => { map.getCanvas().style.cursor = ''; });
 
@@ -252,6 +257,7 @@ function loadPlot(coords: Position[], roadId: string | null, width?: number, typ
   if (type) { state.type = type; (document.querySelector(`input[name=type][value=${type}]`) as HTMLInputElement).checked = true; }
   draw.selectFeature(id);
   setEmpty(false);
+  riseNext = true;
   readPlotFromDraw();
   if (fly) { recenter(); chip('Drag the orange corners to reshape · click a road to switch', 'tip', 6000); }
 }
@@ -279,7 +285,7 @@ function onRoadClick(e: MapLayerMouseEvent) {
   if (drawing() || !e.features?.length || !state.plot) return;
   const r = roads.find((x) => x.properties!.id === e.features![0].properties!.id);
   if (!r) return;
-  const d = turf.pointToLineDistance(turf.centroid(state.plot), r, { units: 'meters' });
+  const d = distToLineM(turf.centroid(state.plot).geometry.coordinates, r);
   if (d > USER_ROAD_MAX) { setStatus(`That road is ${fmt(d)} m from the plot. Pick one within ${USER_ROAD_MAX} m.`, true); return; }
   state.roadId = r.properties!.id;
   state.widthEdited = false;
@@ -289,11 +295,11 @@ function onRoadClick(e: MapLayerMouseEvent) {
 function pickRoad(plot: Feature<Polygon>): Feature<LineString> | null {
   const c = turf.centroid(plot).geometry.coordinates;
   const cur = roads.find((r) => r.properties!.id === state.roadId);
-  if (cur && turf.pointToLineDistance(c, cur, { units: 'meters' }) <= USER_ROAD_MAX) return cur;
+  if (cur && distToLineM(c, cur) <= USER_ROAD_MAX) return cur;
   let best: Feature<LineString> | null = null, bd = Infinity;
   for (const r of roads) {
     // Prefer main roads: penalise minor ones by 25 m.
-    const score = turf.pointToLineDistance(c, r, { units: 'meters' }) + (MINOR.has(r.properties!.class) ? 25 : 0);
+    const score = distToLineM(c, r) + (MINOR.has(r.properties!.class) ? 25 : 0);
     if (score < bd) { bd = score; best = r; }
   }
   if (best && bd > 400) return null;
@@ -391,11 +397,14 @@ function render(road: Feature<LineString>) {
   map.setFilter('ctx', ['!', ['in', ['get', 'id'], ['literal', ids]]]);
   ['step1', 'step2', 'step3'].forEach((id) => $(id).classList.add('done'));
 
+  lastRoad = road;
+  renderPanels();
   renderSummary(env);
   renderPlotInfo(road);
   renderRules();
   renderLimits(env);
   updateDesignCards();
+  if (riseNext) { riseNext = false; animateRise(); }
 }
 
 function renderSummary(env: Site['high']) {
@@ -412,7 +421,7 @@ function renderSummary(env: Site['high']) {
       <div><b>${fmt(area(env.buildable))} m²</b><span>buildable ground</span></div>
       <div><b>${best ? fmt(best.gfa / s.plotArea, 2) : '–'}</b><span>best passing design FAR</span></div>
     </div>
-    <div class="verdict">${d.name}: <b>${d.pass ? `passes all ${d.checks.length} checks` : `fails ${fails} of ${d.checks.length} checks`}</b>${s.highRiseAllowed.ok ? '' : ' · high-rise not allowed here'}</div>`;
+    <div class="verdict">${d.name}: <b>${d.pass ? `passes all ${d.checks.length} checks` : `fails ${fails} of ${d.checks.length} checks`}</b>${s.highRiseAllowed.ok ? '' : ' · high-rise not allowed here'}${fin ? ` · profit <b class="${fin.profit >= 0 ? '' : 'neg'}" style="color:inherit">${fmtTHB(fin.profit)}</b> (${(fin.marginOnGdv * 100).toFixed(1)}% margin)` : ''}</div>`;
 }
 
 function kv(el: HTMLElement, rows: [string, string, boolean?][]) {
@@ -506,7 +515,7 @@ function buildDesignCards() {
       <details class="more" data-k="more"><summary data-k="moreSum">Checklist</summary><ul class="checks" data-k="checks"></ul></details>`;
     host.appendChild(card);
     const q = (k: string) => card.querySelector(`[data-k=${k}]`) as HTMLInputElement | null;
-    const sel = () => { if (state.selected !== kind) { state.selected = kind; schedule(); } };
+    const sel = () => { if (state.selected !== kind) { state.selected = kind; riseNext = true; schedule(); } };
     card.addEventListener('click', sel);
     card.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === card) sel(); });
     q('podium')?.addEventListener('input', (e) => { p.podiumFloors = +(e.target as HTMLInputElement).value; schedule(); });
@@ -555,9 +564,10 @@ $('roadWidth').addEventListener('input', (e) => {
   const v = +(e.target as HTMLInputElement).value;
   if (v >= 3 && v <= 80) { state.roadWidth = v; state.widthEdited = true; schedule(); }
 });
-document.querySelectorAll<HTMLInputElement>('input[name=type]').forEach((r) => r.addEventListener('change', () => { state.type = r.value as BuildingType; schedule(); }));
+document.querySelectorAll<HTMLInputElement>('input[name=type]').forEach((r) => r.addEventListener('change', () => { state.type = r.value as BuildingType; riseNext = true; schedule(); }));
 document.querySelectorAll<HTMLInputElement>('input[name=book]').forEach((r) => r.addEventListener('change', () => { state.book = r.value as 'high' | 'low'; schedule(); }));
 $('showEnv').addEventListener('change', (e) => map.setLayoutProperty('env', 'visibility', (e.target as HTMLInputElement).checked ? 'visible' : 'none'));
+$('colorCtx').addEventListener('change', (e) => map.setPaintProperty('ctx', 'fill-extrusion-color', (e.target as HTMLInputElement).checked ? CTX_COLOR as any : C.neutral));
 $('showCtx').addEventListener('change', (e) => map.setLayoutProperty('ctx', 'visibility', (e.target as HTMLInputElement).checked ? 'visible' : 'none'));
 
 // ---------- url state ----------
@@ -582,4 +592,84 @@ function setStatus(msg: string, err = false) {
 }
 
 // Read-only hooks for the Playwright verification suite (verify.mjs).
-(window as any).__gm = { map, state, timings, get site() { return site; }, get designs() { return designs; }, get draw() { return draw; } };
+(window as any).__gm = { map, state, timings, get site() { return site; }, get designs() { return designs; }, get draw() { return draw; }, get fin() { return fin; }, get orbiting() { return orbiting; } };
+
+// ---------- panels: tabs, financials, pitch ----------
+let fin: Proforma | null = null;
+let lastRoad: Feature<LineString> | null = null;
+let tab: 'overview' | 'finance' | 'pitch' = 'overview';
+const fmtTHB = (n: number) => { const a = Math.abs(n), sg = n < 0 ? '−' : ''; return a >= 1e9 ? `${sg}฿${(a / 1e9).toFixed(2)}bn` : `${sg}฿${(a / 1e6).toFixed(1)}m`; };
+
+function renderPanels() {
+  if (!site || !designs) return;
+  fin = renderFinance($('finance'), designs, state.selected, state.type, site.plotArea, () => { renderPanels(); renderSummary(state.book === 'high' ? site!.high : site!.low); });
+  if (tab === 'pitch') renderPitch($('pitch'), { site, design: designs[state.selected], fin, type: state.type, roadName: lastRoad?.properties?.name ?? 'the road', link: location.href }, toast);
+}
+document.querySelectorAll<HTMLButtonElement>('.tab').forEach((b) => b.addEventListener('click', () => {
+  tab = b.dataset.tab as typeof tab;
+  document.querySelectorAll<HTMLButtonElement>('.tab').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', String(x === b)); });
+  document.querySelectorAll<HTMLElement>('.pane').forEach((p) => { p.hidden = p.dataset.pane !== tab; });
+  renderPanels();
+}));
+
+const toastEl = document.createElement('div'); toastEl.className = 'toast'; document.body.appendChild(toastEl);
+let toastT = 0;
+function toast(m: string) { toastEl.textContent = m; toastEl.classList.add('on'); clearTimeout(toastT); toastT = window.setTimeout(() => toastEl.classList.remove('on'), 1800); }
+$('btnShare').addEventListener('click', () => copy(location.href, toast, 'Link to this plot copied'));
+
+// ---------- map fx: rise animation, orbit, 2D/3D, hover, road pulse ----------
+let riseNext = false, orbiting = false, riseRaf = 0;
+function riseExpr(g: number) {
+  return { h: ['*', ['-', ['get', 'top'], 0.4], g] as any, b: ['*', ['get', 'base'], g] as any };
+}
+function animateRise() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  cancelAnimationFrame(riseRaf);
+  const t0 = performance.now(), D = 900;
+  const tick = () => {
+    const t = Math.min(1, (performance.now() - t0) / D), g = 1 - Math.pow(1 - t, 3);
+    const e = riseExpr(Math.max(0.02, g));
+    map.setPaintProperty('design', 'fill-extrusion-height', e.h);
+    map.setPaintProperty('design', 'fill-extrusion-base', e.b);
+    if (t < 1) riseRaf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+function setOrbit(on: boolean) {
+  orbiting = on;
+  $('btnOrbit').setAttribute('aria-pressed', String(on));
+  if (!on) return;
+  let last = performance.now();
+  const spin = (now: number) => {
+    if (!orbiting) return;
+    map.setBearing(map.getBearing() + (now - last) * 0.012); // ≈ 1 turn / 30 s
+    last = now;
+    requestAnimationFrame(spin);
+  };
+  requestAnimationFrame(spin);
+}
+function setupMapFx() {
+  $('btnOrbit').onclick = () => setOrbit(!orbiting);
+  for (const ev of ['mousedown', 'touchstart', 'wheel'] as const) map.getCanvas().addEventListener(ev, () => orbiting && setOrbit(false), { passive: true });
+  $('btnTop').onclick = () => { const flat = map.getPitch() < 5; map.easeTo({ pitch: flat ? VIEW.pitch : 0, duration: 700 }); $('btnTop').textContent = flat ? '2D' : '3D'; };
+  // Hover tooltips for context buildings and design floors.
+  const tip = $('tip');
+  let raf = 0;
+  map.on('mousemove', (e) => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => {
+      if (drawing()) { tip.hidden = true; return; }
+      const hit = map.queryRenderedFeatures(e.point, { layers: ['design', 'ctx'] })[0];
+      if (!hit) { tip.hidden = true; return; }
+      const p = hit.properties as any;
+      if (hit.layer.id === 'design') {
+        const d = designs?.[state.selected], i = d ? d.floors.findIndex((f) => Math.abs(f.top - p.top) < 0.01) : -1, fl = d?.floors[i];
+        tip.innerHTML = fl ? `<b>Floor ${i + 1}</b> · ${fmt(fl.area)} m² · top ${fmt(fl.top, 1)} m${fl.podium ? ' · podium' : ''}` : '';
+      } else {
+        tip.innerHTML = `${p.name ? `<b>${String(p.name).replace(/[<>&]/g, '')}</b> · ` : ''}<b>${fmt(p.h)} m</b>${p.num_floors ? ` · ${p.num_floors} floors` : ''}${p.est ? ' · est.' : ''}`;
+      }
+      tip.style.left = `${e.point.x}px`; tip.style.top = `${e.point.y}px`; tip.hidden = !tip.innerHTML;
+    });
+  });
+  map.getCanvas().addEventListener('mouseleave', () => { tip.hidden = true; });
+}

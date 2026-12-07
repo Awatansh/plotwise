@@ -1,54 +1,95 @@
-# Plot Feasibility: Bangkok zone พ.5
+<div align="center">
 
-A browser tool. You draw a plot on the map, choose the road it faces and a building type (condo or office). It then shows:
-- the rules that apply, each with its legal source
-- the 3D space a building may fill
-- two concept designs, each with a pass/fail checklist
+# Plotwise
 
-Everything sits among the real surrounding buildings in 3D.
+**What can you build on a Bangkok plot? Draw it and see in seconds.**
 
-## Run
-```
+Plotwise gives you three things for any plot you draw:
+- the legal 3D building envelope
+- two concept designs, each checked against Thai zoning and building law
+- a bankable pro-forma, rendered among the real city in 3D
+
+`TypeScript` · `MapLibre GL` · `Clipper` · `Web Workers` · `Vite` · `Playwright`
+
+20 unit tests · 30 browser KPIs · ~28 ms per live update · 0 backend
+
+</div>
+
+---
+
+## Why
+A developer looking at a Bangkok plot today waits 2–4 weeks and pays ฿100k+ for an architect's massing study, just to learn whether the plot is worth chasing. The rules are spread across Thai-language regulations:
+- the 2013 Comprehensive Plan (FAR, OSR, permitted uses)
+- Ministerial Regulation 33 (high-rise buildings)
+- Ministerial Regulation 55 (setbacks and the height limit from road width)
+
+That law is deterministic geometry. Plotwise encodes it as data with citations and computes it live.
+
+## What it does
+| | |
+|---|---|
+| **Any plot shape** | Draw or edit a polygon on the map. Concave plots work. Plots that cross themselves are rejected with a clear message. |
+| **Rules with sources** | FAR 10 : 1, OSR 3 %, 6 m high-rise setback, 30 % open space, road access, and H ≤ 2 × distance to the far side of the road. Each rule names its article (ข้อ). |
+| **Allowed 3D space** | Built floor by floor on the real outline. You can see where the height-vs-road rule cuts it. There is a high-rise/low-rise switch. |
+| **Two designs** | Tower on podium, and slab block, with sliders. Each has a 9–10 item pass/fail checklist, re-checked independently of how the design was generated. |
+| **Financials** | Construction costs from the Thai Appraisal Foundation 2569 table (by floor band and spec). CBD prices from Knight Frank and Colliers 2026. Land, soft costs, finance, taxes. Shows GDV, total cost, profit, residual land value and break-even price. |
+| **Pitch** | Investor one-pager generated from live numbers. Copy as Markdown, save as PDF, or share a link to the exact plot. |
+| **Real site** | 4,723 Overture buildings coloured by height, on the coloured OpenFreeMap Liberty basemap. Hover tooltips, orbit, 2D/3D, and an animated rise when a design loads. |
+| **Live** | Every edit recomputes in a Web Worker in about 28 ms. No reload. The main thread never blocks. |
+
+## Quick start
+```bash
 cd app
 npm install
-npm run dev      # http://localhost:5173
-npm test         # engine unit tests (vitest)
-npm run build    # static site in app/dist
-npm run preview  # serve the build, then in a second terminal:
-node verify.mjs  # Playwright KPI suite (22 checks, uses installed Chrome)
+npm run dev            # http://localhost:5173
+npm test               # 20 unit, accuracy, finance and perf tests
+npm run build          # static site in app/dist
+npm run preview        # serve the build, then in a second terminal:
+node verify.mjs        # 30 Playwright KPIs in headless Chrome; screenshots go to app/shots
+```
+Refresh the site data with `python data/fetch_overture.py` (needs `pip install duckdb`).
+
+## How the maths works
+```
+buildable   = plot − ⋃ buffer(edgeᵢ, setbackᵢ)                    # exact for concave plots
+floor(h)    = buildable − buffer(road, h/2 − w/2)                # Reg. 55 ข้อ 44: H ≤ 2·(d + w/2)
+max floor area = 10 × plot area                                   # Plan ข้อ 22, Reg. 33 ข้อ 5
+coverage    ≤ plot − max(3 % × floor area, 30 % × plot)           # Plan OSR, Reg. 33 ข้อ 6
+profit      = GDV − (land + hard + soft + contingency + finance + marketing + tax)
+```
+All geometry runs on **Clipper at 1 mm precision in a WGS84 local frame**. One consistent metric is used for areas, distances and offsets. That makes the engine 7× faster than the turf version, and fixes turf's ~0.6 % area error at Bangkok's latitude. Details: [devdocs/lld.md](devdocs/lld.md).
+
+## Architecture
+```
+UI (main.ts) ──debounce 40 ms──▶ Web Worker (engine) ──▶ site + designs ──▶ MapLibre layers + panels
+     │                                                                        │
+     └── Terra Draw (plot)        rules/*.ts (data with citations)            └── finance/proforma (pure)
+```
+A static site with no backend: it costs nothing to run and the plot never leaves the browser. More in [devdocs/hld.md](devdocs/hld.md).
+
+## Project layout
+```
+app/              Vite app (src/engine, src/rules, src/finance, src/ui), verify.mjs
+data/             Overture fetch script
+devdocs/          PRD, KPIs, HLD, LLD, data model, API design, UX, research, backlog, testing
+research/         Legal research notes, decisions, AI-miss log, primary sources (Thai PDFs, cost table)
+plan.md           Original 48 h build plan
 ```
 
-## Verification
-`app/verify.mjs` drives the built site in headless Chrome. It checks these 22 KPIs:
-- the loader appears and then hides
-- the context buildings use the house style and render, and the basemap's own buildings are hidden
-- every layer renders
-- dragging a corner and drawing a new plot both work
-- clicking a road changes the governing road
-- switching type, a narrow road, an over-limit design and the low-rise toggle each change the result
-- recompute time, and no main-thread blocking while dragging
-- invalid input is handled
-- mobile layout has no overflow
-- no console errors
+## Documentation
+[PRD](devdocs/prd.md) · [KPIs](devdocs/kpis.md) · [HLD](devdocs/hld.md) · [LLD](devdocs/lld.md) · [Data model](devdocs/data-model.md) · [API design](devdocs/api-design.md) · [User interaction](devdocs/user-interaction.md) · [Research](devdocs/research.md) · [Improvements](devdocs/improvements.md) · [Testing](devdocs/testing.md)
 
-The rules engine runs in a Web Worker, so dragging stays smooth.
+## Honest limits
+- **Zone:** พ.5 is assumed for the Silom–Sathorn demo area. Confirm a real plot on the BMA map.
+- **Road width:** pre-filled by road class. Enter the surveyed right-of-way.
+- **Land price:** defaults to the official Treasury appraisal, which makes the margin optimistic. The UI warns about this.
+- **Not modelled yet:** two-road height rules, parking, EIA, airport limits, local ordinances and FAR bonuses. See [improvements](devdocs/improvements.md).
 
-## How it works
-- **Rules as data:** `app/src/rules/pho5.ts`. Every number cites its article. The research and sources are in `research/rules.md`, and the PDFs are in `research/sources/`.
-- **Engine:** `app/src/engine/` contains pure functions with no map code, so they can be unit-tested.
-  - **Setbacks:** for each plot edge, the engine removes everything closer than that edge's required distance (a buffer of the edge, subtracted from the plot). This works on any plot shape, concave ones included.
-  - **Height limit:** Reg. 55 ข้อ 44 says height ≤ 2 × the distance to the far side of the road. A floor whose top is at height *h* may only sit where its distance to the road centreline is at least *h*/2 − *w*/2 (*w* = road width). The engine computes this floor by floor, so the allowed space steps back from the road.
-  - **Two rulebooks:** buildings ≥ 23 m tall or ≥ 10,000 m² follow Reg. 33 (6 m setback on every side, 30 % open space for residential, minimum road access). Below that, Reg. 55 applies.
-  - **Designs:** a tower on a podium, and a slab block. Floors stack until the FAR cap, the height plane or the open-space limit stops them. The checklist re-checks every rule independently of how the design was generated.
-- **Map:** MapLibre GL JS with OpenFreeMap tiles (free, no API key). Terra Draw handles drawing the plot.
-- **Site data:** Overture Maps buildings and road segments for the Silom–Sathorn area, fetched with `data/fetch_overture.py` (DuckDB on Overture's public S3 bucket). Building heights come from Overture where present (about 0.4 % of buildings). Otherwise height = floors × 3.2 m (about 31 %), and the rest use a size-based estimate, drawn in a lighter grey.
+This is concept feasibility, not a permit check or a valuation.
 
-## Assumptions and limits
-- The zone is assumed to be พ.5 for the demo area. There is no zoning polygon: BMA publishes no GIS download. Verify a real plot in the BMA "Check ผังเมือง กทม." app.
-- Road width means the legal right-of-way. It is pre-filled from the road class and the user can edit it.
-- The height plane uses the single selected road. The two-road rules (ข้อ 45–46) are not modelled.
-- Building Control Ordinance local areas, airport height limits, parking and FAR bonuses are not modelled.
-
-## Data attribution
-- Map tiles: © OpenStreetMap contributors, OpenFreeMap / OpenMapTiles.
+## Data and attribution
+- Map: © OpenStreetMap contributors · OpenFreeMap · OpenMapTiles.
 - Buildings and roads: © Overture Maps Foundation (ODbL / CDLA-Permissive-2.0).
+- Costs: Thai Appraisal Foundation construction cost table 2569.
+- Market: Knight Frank Thailand Q1 2026; Colliers Thailand Q2 2026.
+- Law: Royal Gazette 130/41ก (2013 Plan); Ministerial Regulations 33 (B.E. 2535) and 55 (B.E. 2543), consolidated by the Association of Siamese Architects (ASA).
