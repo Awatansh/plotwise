@@ -18,7 +18,8 @@ async function open(viewport, hash = '') {
   await page.goto(url + hash);
   return { page, errors };
 }
-const ready = (page) => page.waitForFunction(() => document.getElementById('loader').classList.contains('done') && window.__gm?.site, null, { timeout: 45000 });
+const loaderGone = (page) => page.waitForFunction(() => document.getElementById('loader').classList.contains('done'), null, { timeout: 45000 });
+const ready = async (page) => { await loaderGone(page); await page.click('#wDemo'); await page.waitForFunction(() => window.__gm?.site, null, { timeout: 30000 }); };
 const idle = (page) => page.evaluate(() => new Promise((r) => { const m = window.__gm.map; if (m.loaded() && !m.isMoving()) setTimeout(r, 150); else m.once('idle', () => setTimeout(r, 150)); }));
 const settle = async (page, ms = 400) => { await page.waitForTimeout(ms); await idle(page); };
 async function px(page, lngLat) {
@@ -36,10 +37,17 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
   if (loaderShown) await page.screenshot({ path: 'shots/loader.png' });
   kpi('K1a', 'Loader visible while loading', loaderShown === 1);
   const t0 = Date.now();
-  await ready(page).catch(() => {});
+  await loaderGone(page).catch(() => {});
   const done = await page.evaluate(() => document.getElementById('loader').classList.contains('done'));
   kpi('K1b', 'Loader hides when app is ready', done, `${Date.now() - t0} ms`);
+  await settle(page, 800);
+  const empty = await page.evaluate(() => ({ body: document.body.classList.contains('empty'), welcome: getComputedStyle(document.getElementById('welcome')).display !== 'none', site: !!window.__gm.site, design: window.__gm.map.queryRenderedFeatures({ layers: ['design'] }).length }));
+  await page.screenshot({ path: 'shots/desktop-empty.png' });
+  kpi('K0', 'Opens empty: welcome card, no plot pre-selected, no design drawn', empty.body && empty.welcome && !empty.site && empty.design === 0, JSON.stringify(empty));
+  await page.click('#wDemo'); await page.waitForFunction(() => window.__gm?.site, null, { timeout: 30000 });
   await settle(page, 1200);
+  const gone = await page.evaluate(() => getComputedStyle(document.getElementById('welcome')).display === 'none' && !document.body.classList.contains('empty'));
+  kpi('K0b', 'Choosing the sample plot hides welcome and fills results', gone);
   await page.screenshot({ path: 'shots/desktop-demo.png' });
 
   // K3: building style
@@ -54,7 +62,7 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
       light: !!m.getLight(),
     };
   });
-  kpi('K3a', 'Context buildings extruded with house style', style.color.includes('#ecebe6') && style.height.includes('"h"'), style.color);
+  kpi('K3a', 'Context buildings extruded with house style', style.color.includes('#eef0f6') && style.height.includes('"h"'), style.color);
   kpi('K3b', 'Context buildings rendered on screen', style.n > 300, `${style.n} features`);
   kpi('K3c', 'Basemap flat buildings hidden (no doubles)', style.baseHidden);
   // Pixel check: area around plot should not be blank paper.
@@ -135,6 +143,7 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
   await page.fill('#roadWidth', '20'); await settle(page);
 
   // K11: forcing floors past limit fails the right check and paints red
+  await page.click('#card-tower [data-k=adjust] > summary');
   await page.locator('#card-tower [data-k=terrace]').uncheck();
   await page.locator('#card-tower [data-k=floors]').fill('80');
   await settle(page);
@@ -183,8 +192,8 @@ const rendered = (page, layer) => page.evaluate((l) => window.__gm.map.queryRend
   kpi('K15', 'Self-intersecting plot shows a clear message, no crash', /crosses itself/.test(status) && errors.filter((e) => e.startsWith('pageerror')).length === 0, status);
   const junk = await browser.newPage(); await junk.goto(url + '#%%%notbase64');
   const jerr = []; junk.on('pageerror', (e) => jerr.push(e.message));
-  await junk.waitForFunction(() => window.__gm?.site, null, { timeout: 45000 }).catch(() => {});
-  kpi('K16', 'Garbage URL hash falls back to demo plot', !!(await junk.evaluate(() => window.__gm?.site)) && jerr.length === 0);
+  await junk.waitForFunction(() => document.getElementById('loader').classList.contains('done'), null, { timeout: 45000 }).catch(() => {});
+  kpi('K16', 'Garbage URL hash falls back to the welcome screen', await junk.evaluate(() => document.body.classList.contains('empty')) && jerr.length === 0);
   await page.close(); await junk.close();
 }
 

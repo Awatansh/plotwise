@@ -20,7 +20,11 @@ const MINOR = new Set(['residential', 'unclassified', 'living_street']);
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 const VIEW = { pitch: 58, bearing: -25 };
 const USER_ROAD_MAX = 250; // m from plot centroid; farther roads cannot govern the plot's height plane
-const C = { ink: '#111111', acc: '#ff4f00', ctx: '#ecebe6', ctxEst: '#e2e0da', env: '#2563eb', cut: '#7c3aed', buildable: '#16a34a', design: '#262626', podium: '#77736d', bad: '#c8102e' } as const;
+const C = { ink: '#1e1b4b', acc: '#ff5a36', brand: '#4f46e5', env: '#38bdf8', cut: '#f472b6', buildable: '#10b981', podium: '#312e81', bad: '#e11d48' } as const;
+// Context buildings: cool, quiet ramp by height so the design reads first.
+const CTX_COLOR = ['interpolate', ['linear'], ['get', 'h'], 0, '#eef0f6', 40, '#dfe3ee', 120, '#c9d0e2'];
+// Design floors: indigo podium → violet tower top.
+const DESIGN_COLOR = ['case', ['get', 'bad'], C.bad, ['get', 'podium'], C.podium, ['interpolate', ['linear'], ['get', 'top'], 0, '#4f46e5', 160, '#a78bfa']];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fmt = (n: number, d = 0) => n.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
 
@@ -70,7 +74,7 @@ maplibregl.setWorkerUrl(workerUrl); // bundlers move the module, so point MapLib
 const map = new maplibregl.Map({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/positron',
-  center: [100.5307, 13.7275], zoom: 17, ...VIEW, maxPitch: 75,
+  center: [100.5312, 13.7262], zoom: 15.6, pitch: 50, bearing: -20, maxPitch: 75,
   canvasContextAttributes: { antialias: true },
   attributionControl: { compact: true },
 });
@@ -81,9 +85,13 @@ let draw: TerraDraw;
 
 map.on('load', async () => {
   stage(1);
-  for (const l of map.getStyle().layers) if (l.id.includes('building')) map.setLayoutProperty(l.id, 'visibility', 'none');
-  map.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.35, position: [1.2, 210, 35] });
-  map.setSky({ 'sky-color': '#f6f5f1', 'horizon-color': '#ffffff', 'fog-color': '#f6f5f1', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.7 });
+  // Declutter: drop basemap buildings (we draw our own) and POI / transit / house-number labels.
+  for (const l of map.getStyle().layers) {
+    if (l.id.includes('building') || (l.type === 'symbol' && /poi|transit|aeroway|housenumber|place_other|water_name/.test(l.id)))
+      map.setLayoutProperty(l.id, 'visibility', 'none');
+  }
+  map.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.4, position: [1.3, 200, 40] });
+  map.setSky({ 'sky-color': '#c7d2fe', 'horizon-color': '#eef2ff', 'fog-color': '#f5f7fc', 'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.55 });
   let b: FeatureCollection, r: FeatureCollection;
   try {
     [b, r] = await Promise.all([fetchJSON('./data/buildings.geojson'), fetchJSON('./data/roads.geojson')]);
@@ -100,18 +108,18 @@ map.on('load', async () => {
   for (const id of ['selroad', 'front', 'buildable', 'env', 'design']) map.addSource(id, { type: 'geojson', data: EMPTY });
 
   map.addLayer({ id: 'ctx', type: 'fill-extrusion', source: 'ctx', paint: {
-    'fill-extrusion-color': ['case', ['get', 'est'], C.ctxEst, C.ctx],
-    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.8, 'fill-extrusion-vertical-gradient': true } });
+    'fill-extrusion-color': CTX_COLOR as any,
+    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.72, 'fill-extrusion-vertical-gradient': true } });
   map.addLayer({ id: 'roads-hit', type: 'line', source: 'roads', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 18 } });
-  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.ink, 'line-width': 3, 'line-dasharray': [2, 1.5] } });
-  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': C.buildable, 'fill-opacity': 0.28 } });
-  map.addLayer({ id: 'front', type: 'line', source: 'front', paint: { 'line-color': C.acc, 'line-width': 5 } });
+  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.brand, 'line-width': 4, 'line-opacity': 0.55 } });
+  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': C.buildable, 'fill-opacity': 0.3 } });
+  map.addLayer({ id: 'front', type: 'line', source: 'front', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.acc, 'line-width': 5 } });
   map.addLayer({ id: 'design', type: 'fill-extrusion', source: 'design', paint: {
-    'fill-extrusion-color': ['case', ['get', 'bad'], C.bad, ['get', 'podium'], C.podium, C.design],
+    'fill-extrusion-color': DESIGN_COLOR as any,
     'fill-extrusion-height': ['-', ['get', 'top'], 0.4], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
   map.addLayer({ id: 'env', type: 'fill-extrusion', source: 'env', paint: {
     'fill-extrusion-color': ['case', ['get', 'cut'], C.cut, C.env],
-    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.16 } });
+    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.13 } });
 
   map.on('click', 'roads-hit', onRoadClick);
   map.on('mouseenter', 'roads-hit', () => { if (!drawing()) map.getCanvas().style.cursor = 'pointer'; });
@@ -122,7 +130,7 @@ map.on('load', async () => {
   buildDesignCards();
   const fromHash = readHash();
   if (fromHash) loadPlot(fromHash.plot, fromHash.road, fromHash.width, fromHash.type);
-  else loadPlot(DEMO_PLOT, DEMO_ROAD);
+  else setEmpty(true);
   map.once('idle', loaderDone);
 });
 map.on('error', (e) => { if (!map.loaded() && !loaded && !map.isStyleLoaded()) loaderFail('The map could not load.'); console.warn(e.error?.message); });
@@ -150,13 +158,13 @@ function setupDraw() {
   draw = new TerraDraw({
     adapter: new TerraDrawMapLibreGLAdapter({ map }),
     modes: [
-      new TerraDrawPolygonMode({ styles: { fillColor: C.acc, fillOpacity: 0.12, outlineColor: C.acc, outlineWidth: 2, closingPointColor: '#ffffff', closingPointOutlineColor: C.acc, closingPointWidth: 6, closingPointOutlineWidth: 2 } }),
+      new TerraDrawPolygonMode({ styles: { fillColor: C.acc, fillOpacity: 0.14, outlineColor: C.acc, outlineWidth: 2.5, closingPointColor: '#ffffff', closingPointOutlineColor: C.acc, closingPointWidth: 7, closingPointOutlineWidth: 2.5 } }),
       new TerraDrawSelectMode({
         flags: { polygon: { feature: { draggable: true, coordinates: { midpoints: true, draggable: true, deletable: true } } } },
         styles: {
-          selectedPolygonColor: C.ink, selectedPolygonFillOpacity: 0.04, selectedPolygonOutlineColor: C.ink, selectedPolygonOutlineWidth: 2,
-          selectionPointColor: '#ffffff', selectionPointOutlineColor: C.ink, selectionPointWidth: 6, selectionPointOutlineWidth: 2,
-          midPointColor: C.ink, midPointOutlineColor: '#ffffff', midPointWidth: 3, midPointOutlineWidth: 1,
+          selectedPolygonColor: C.acc, selectedPolygonFillOpacity: 0.06, selectedPolygonOutlineColor: C.acc, selectedPolygonOutlineWidth: 2.5,
+          selectionPointColor: '#ffffff', selectionPointOutlineColor: C.acc, selectionPointWidth: 6, selectionPointOutlineWidth: 2.5,
+          midPointColor: C.acc, midPointOutlineColor: '#ffffff', midPointWidth: 3, midPointOutlineWidth: 1,
         },
       }),
     ],
@@ -184,12 +192,15 @@ function setupDraw() {
 
   $('btnDraw').onclick = () => (drawing() ? cancelDrawing() : startDrawing());
   $('btnDemo').onclick = () => { cancelDrawing(false); loadPlot(DEMO_PLOT, DEMO_ROAD); };
+  $('wDraw').onclick = startDrawing;
+  $('wDemo').onclick = () => loadPlot(DEMO_PLOT, DEMO_ROAD);
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawing()) cancelDrawing(); });
 }
 
 const drawing = () => draw?.getMode() === 'polygon';
 
 function startDrawing() {
+  $('welcome').classList.add('hide');
   draw.clear(); state.plotId = null;
   draw.setMode('polygon');
   setDrawingUi(true);
@@ -200,18 +211,32 @@ function cancelDrawing(restore = true) {
   draw.setMode('select');
   setDrawingUi(false);
   if (restore && state.plot) loadPlot(state.plot.geometry.coordinates[0], state.roadId, state.widthEdited ? state.roadWidth : undefined, undefined, false);
+  else if (restore) setEmpty(true);
+}
+
+/** Empty state: nothing selected yet. Welcome card on the map, results panel shows an invitation. */
+function setEmpty(on: boolean) {
+  document.body.classList.toggle('empty', on);
+  $('welcome').classList.toggle('hide', !on);
+  if (on) setStatus('');
+}
+
+let chipTimer = 0;
+function chip(text: string, mode: 'drawing' | 'tip', ms = 0) {
+  const el = $('chip');
+  clearTimeout(chipTimer);
+  $('chipText').textContent = text;
+  el.classList.remove('hide');
+  el.classList.toggle('drawing', mode === 'drawing');
+  if (ms) chipTimer = window.setTimeout(() => el.classList.add('hide'), ms);
 }
 
 function setDrawingUi(on: boolean) {
   const btn = $('btnDraw');
   btn.textContent = on ? 'Cancel drawing' : 'Draw a plot';
   btn.classList.toggle('active', on);
-  const chip = $('chip');
-  chip.classList.remove('hide');
-  chip.classList.toggle('drawing', on);
-  $('chipText').textContent = on
-    ? 'Click to place each corner. Click the first corner to finish. Esc to cancel.'
-    : 'Drag the corners to reshape the plot. Click a road to change it.';
+  if (on) chip('Click to place each corner · click the first corner to finish · Esc cancels', 'drawing');
+  else $('chip').classList.add('hide');
   setStatus(on ? 'Drawing a new plot' : '');
 }
 $('chipClose').onclick = () => $('chip').classList.add('hide');
@@ -226,8 +251,9 @@ function loadPlot(coords: Position[], roadId: string | null, width?: number, typ
   if (width) { state.roadWidth = width; state.widthEdited = true; } else state.widthEdited = false;
   if (type) { state.type = type; (document.querySelector(`input[name=type][value=${type}]`) as HTMLInputElement).checked = true; }
   draw.selectFeature(id);
+  setEmpty(false);
   readPlotFromDraw();
-  if (fly) recenter();
+  if (fly) { recenter(); chip('Drag the orange corners to reshape · click a road to switch', 'tip', 6000); }
 }
 
 function recenter() {
@@ -469,12 +495,14 @@ function buildDesignCards() {
     card.innerHTML = `
       <header><div><h3>${kind === 'tower' ? 'A · Tower on podium' : 'B · Slab block'}</h3><span class="view" data-k="view"></span></div><span class="badge" data-k="badge"></span></header>
       <div class="nums" data-k="nums"></div>
+      <details class="more" data-k="adjust"><summary>Adjust design</summary>
       ${kind === 'tower'
         ? ctl('podium', 'Podium floors', 0, 10, 1, p.podiumFloors) + ctl('plate', 'Tower floor plate (m²)', 300, 2500, 50, 900)
         : ctl('plate', 'Block depth (m)', 10, 40, 1, p.plate)}
       ${ctl('floors', 'Floors', 1, 120, 1, 1)}
       <label class="check"><input type="checkbox" data-k="auto" checked /> Auto: as many floors as rules allow</label>
       <label class="check"><input type="checkbox" data-k="terrace" ${p.terrace ? 'checked' : ''}/> Step back upper floors (height-vs-road)</label>
+      </details>
       <details class="more" data-k="more"><summary data-k="moreSum">Checklist</summary><ul class="checks" data-k="checks"></ul></details>`;
     host.appendChild(card);
     const q = (k: string) => card.querySelector(`[data-k=${k}]`) as HTMLInputElement | null;
@@ -487,7 +515,6 @@ function buildDesignCards() {
     q('auto')!.addEventListener('change', (e) => { if ((e.target as HTMLInputElement).checked) p.floorsOverride = null; schedule(); });
     q('terrace')!.addEventListener('change', (e) => { p.terrace = (e.target as HTMLInputElement).checked; schedule(); });
   }
-  ($('card-tower').querySelector('[data-k=more]') as HTMLDetailsElement).open = true;
 }
 
 function updateDesignCards() {

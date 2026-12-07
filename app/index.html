@@ -19,7 +19,7 @@
   </div>
 
   <header class="top">
-    <div class="brand"><b>Plot Feasibility</b><span class="sep"></span><span>Bangkok · Zone พ.5 · 2013 Comprehensive Plan + Building Control Act</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><b>Plot Feasibility</b><span class="sep"></span><span>Bangkok · Zone พ.5 · 2013 Comprehensive Plan + Building Control Act</span></div>
     <div class="status" id="status" role="status" aria-live="polite"></div>
   </header>
 
@@ -29,9 +29,9 @@
         <h2><em>01</em> Plot</h2>
         <div class="row">
           <button id="btnDraw" type="button">Draw a plot</button>
-          <button id="btnDemo" type="button" class="ghost">Use demo plot</button>
+          <button id="btnDemo" type="button" class="ghost">Sample plot</button>
         </div>
-        <p class="hint" id="drawHint">Drag the white corners on the map to reshape. Drag a midpoint to add a corner.</p>
+        <p class="hint" id="drawHint">Outline the plot on the map, or start from a sample on Silom Road.</p>
         <dl class="kv" id="plotInfo"></dl>
       </section>
       <section class="step" id="step2">
@@ -64,18 +64,33 @@
 
     <div class="mapwrap">
       <div id="map" aria-label="3D map of the site"></div>
-      <div class="chip" id="chip" role="note"><span id="chipText">Drag the corners to reshape the plot. Click a road to change it.</span><button type="button" aria-label="Dismiss tip" id="chipClose">×</button></div>
-      <div class="legend" aria-label="Legend">
+      <div class="welcome hide" id="welcome">
+        <div class="w-eyebrow">Bangkok · Zone พ.5</div>
+        <h1>What can you build<br />on this plot?</h1>
+        <p>Draw a plot on the map. You get the legal building envelope, the maximum floor area and two concept designs checked against Thai zoning and building law, in 3D.</p>
+        <div class="row">
+          <button id="wDemo" type="button">Try a sample plot</button>
+          <button id="wDraw" type="button" class="ghost">Draw my own</button>
+        </div>
+        <ul class="w-steps"><li><b>1</b>Outline the plot</li><li><b>2</b>Pick the road</li><li><b>3</b>Compare designs</li></ul>
+      </div>
+      <div class="chip hide" id="chip" role="note"><span id="chipText"></span><button type="button" aria-label="Dismiss tip" id="chipClose">×</button></div>
+      <details class="legend" open aria-label="Legend">
+        <summary>Legend</summary>
         <div><i class="sw plot"></i>Plot</div>
         <div><i class="sw front"></i>Edge facing road</div>
         <div><i class="sw buildable"></i>Buildable ground</div>
         <div><i class="sw env"></i>Allowed space</div>
-        <div><i class="sw cut"></i>Cut by height-vs-road rule</div>
-        <div><i class="sw design"></i>Selected design</div>
-      </div>
+        <div><i class="sw cut"></i>Cut by height-vs-road</div>
+        <div><i class="sw design"></i>Design</div>
+      </details>
     </div>
 
     <aside class="panel right" aria-label="Results">
+      <section class="empty-card">
+        <div class="eyebrow">Results</div>
+        <p>Choose a plot to see the rules that apply, the allowed 3D space and two concept designs with a pass/fail checklist.</p>
+      </section>
       <section class="summary" id="summary" aria-live="polite"></section>
       <section>
         <h2>Concept designs</h2>
