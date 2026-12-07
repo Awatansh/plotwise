@@ -4,6 +4,8 @@
 
 **What can you build on a Bangkok plot? Draw it and see in seconds.**
 
+**[▶ Live demo: awatansh.github.io/plotwise](https://awatansh.github.io/plotwise/)**
+
 Plotwise gives you three things for any plot you draw:
 - the legal 3D building envelope
 - two concept designs, each checked against Thai zoning and building law
