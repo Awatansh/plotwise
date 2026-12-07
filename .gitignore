@@ -1,0 +1,7 @@
+﻿# secrets: access key and applicant data live in ~\.gm, never here
+.env*
+node_modules/
+dist/
+app/dist/
+app/smoke-*.png
+*.log
