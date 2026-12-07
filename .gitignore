@@ -5,3 +5,4 @@ dist/
 app/dist/
 app/smoke-*.png
 *.log
+app/shots/

@@ -23,9 +23,9 @@ export function unionAll(fs: Area[]): Area {
   return turf.union(turf.featureCollection(xs)) as Area;
 }
 
-export function bufferM(f: Feature<any>, m: number): Area {
+export function bufferM(f: Feature<any>, m: number, steps = 6): Area {
   if (m <= 0) return null;
-  return (turf.buffer(f, m, { units: 'meters', steps: 6 }) as Area) ?? null;
+  return (turf.buffer(f, m, { units: 'meters', steps }) as Area) ?? null;
 }
 
 /** Negative buffer: shrink a polygon by m metres. */

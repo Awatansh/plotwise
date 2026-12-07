@@ -1,6 +1,6 @@
 import * as turf from '@turf/turf';
 import type { Feature, LineString, Polygon } from 'geojson';
-import { type Area, area, bufferM, diff, distToLineM, extendLine, lenM, ringEdges, unionAll } from './geom';
+import { type Area, area, bufferM, diff, distToLineM, extendLine, inter, lenM, ringEdges, unionAll } from './geom';
 import { FLOOR_HEIGHT, GENERAL, HIGH_RISE, ZONE, frontLineFromCentre, type BuildingType } from '../rules/pho5';
 
 export type Rulebook = 'high' | 'low';
@@ -62,22 +62,25 @@ export function analyseSite(input: SiteInput): Site {
 
   const fh = FLOOR_HEIGHT[input.type];
   const farCap = ZONE.far.value * plotArea;
-  const high = buildEnvelope('high', plot, edges, highSet, roadLine, roadWidth, fh, MAX_HEIGHT, farCap);
+  const plotDMin = Math.min(...plot.geometry.coordinates[0].map((p) => distToLineM(p, roadLine))) - 0.5;
+  const planeCache = new Map<number, Area>();
+  const ctx = { input, roadLine, plotDMin, planeCache };
+  const plane = (top: number) => heightPlaneRegion(ctx, top);
+  const high = buildEnvelope('high', plot, edges, highSet, roadLine, roadWidth, fh, MAX_HEIGHT, farCap, plane);
   const low = buildEnvelope('low', plot, edges, lowSet, roadLine, roadWidth, fh,
-    HIGH_RISE.heightThreshold.value - 0.01, Math.min(farCap, HIGH_RISE.areaThreshold.value - 1));
+    HIGH_RISE.heightThreshold.value - 0.01, Math.min(farCap, HIGH_RISE.areaThreshold.value - 1), plane);
 
   let highRiseAllowed = { ok: true, reason: 'Frontage and road width meet Reg. 33 ข้อ 2' };
   if (roadWidth < HIGH_RISE.roadMin.value) highRiseAllowed = { ok: false, reason: `Road right-of-way ${roadWidth} m < ${HIGH_RISE.roadMin.value} m (Reg. 33 ข้อ 2)` };
   else if (frontage < HIGH_RISE.frontageMin.value) highRiseAllowed = { ok: false, reason: `Road frontage ${frontage.toFixed(1)} m < 12 m (Reg. 33 ข้อ 2)` };
   else if (input.type === 'office' && roadWidth < ZONE.officeLargeRoadMin.value) highRiseAllowed = { ok: true, reason: 'Office > 10,000 m² needs road ≥ 12 m or rail station within 500 m (Plan ข้อ 22 (10))' };
 
-  const plotDMin = Math.min(...plot.geometry.coordinates[0].map((p) => distToLineM(p, roadLine))) - 0.5;
-  return { input, plotArea, frontEdges, frontage, roadLine, high, low, highRiseAllowed, plotDMin, planeCache: new Map() };
+  return { input, plotArea, frontEdges, frontage, roadLine, high, low, highRiseAllowed, plotDMin, planeCache };
 }
 
 function buildEnvelope(
   rulebook: Rulebook, plot: Feature<Polygon>, edges: ReturnType<typeof ringEdges>, setbacks: number[],
-  roadLine: Feature<LineString>, roadWidth: number, fh: number, heightCap: number, maxGFA: number,
+  roadLine: Feature<LineString>, roadWidth: number, fh: number, heightCap: number, maxGFA: number, plane: (top: number) => Area,
 ): Envelope {
   // Points closer than d_e to edge e are removed: works for any plot shape, concave included.
   const cuts = edges.map(([a, b], i) => bufferM(turf.lineString([a, b]), setbacks[i]));
@@ -93,7 +96,7 @@ function buildEnvelope(
     const top = k * fh;
     if (top > heightCap + 1e-6 || top > MAX_HEIGHT) break;
     const r = top / GENERAL.heightPlaneRatio.value - roadWidth / 2;
-    const region = r > dMin ? diff(buildable, bufferM(roadLine, r)) : buildable;
+    const region = r > dMin ? inter(buildable, plane(top)) : buildable;
     const a = area(region);
     if (a < MIN_SLAB_AREA) break;
     slabs.push({ base: top - fh, top, region });
@@ -104,11 +107,12 @@ function buildEnvelope(
 }
 
 /** Allowed region at a given floor-top height under the height plane only (no setbacks). Cached per site. */
-export function heightPlaneRegion(site: Site, top: number): Area {
+export function heightPlaneRegion(site: Pick<Site, 'input' | 'roadLine' | 'plotDMin' | 'planeCache'>, top: number): Area {
   const r = top / GENERAL.heightPlaneRatio.value - site.input.roadWidth / 2;
   if (r <= site.plotDMin) return site.input.plot;
   const key = Math.round(top * 100);
   let v = site.planeCache.get(key);
-  if (v === undefined) { v = diff(site.input.plot, bufferM(site.roadLine, r)); site.planeCache.set(key, v); }
+  // steps=2: the buffer's round caps sit 400 m away (extended line), so cap smoothness never reaches the plot.
+  if (v === undefined) { v = diff(site.input.plot, bufferM(site.roadLine, r, 2)); site.planeCache.set(key, v); }
   return v;
 }

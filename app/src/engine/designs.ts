@@ -1,5 +1,5 @@
 import * as turf from '@turf/turf';
-import { type Area, area, diff, inter, longestEdgeBearing, orientedRect, shrinkToArea } from './geom';
+import { type Area, area, diff, distToLineM, inter, longestEdgeBearing, orientedRect, shrinkToArea } from './geom';
 import { type Site, heightPlaneRegion } from './envelope';
 import { FLOOR_HEIGHT, GENERAL, HIGH_RISE, PODIUM_FLOOR_HEIGHT, ZONE } from '../rules/pho5';
 
@@ -70,7 +70,7 @@ export function generateDesign(site: Site, params: DesignParams): Design {
     // Low-rise rulebook only holds while the building stays under 23 m.
     if (params.floorsOverride === null && env.rulebook === 'low' && t >= HIGH_RISE.heightThreshold.value) break;
     let shape = podium ? lower : upper;
-    if (params.terrace) shape = inter(shape, heightPlaneRegion(site, t));
+    if (params.terrace) { const plane = heightPlaneRegion(site, t); if (plane !== input.plot) shape = inter(shape, plane); }
     const a = area(shape);
     if (a < 15) break;
     if (params.floorsOverride === null && gfa + a > maxGFA + 1e-6) break;
@@ -110,9 +110,19 @@ export function evaluate(site: Site, params: DesignParams, floors: Floor[]): Des
     const need = GENERAL.openSpaceOfLargestFloor[input.type] * footprint;
     add('open55', 'Open space (general)', openSpace >= need - 0.5, `${fmt(openSpace)} m²`, `≥ ${GENERAL.openSpaceOfLargestFloor[input.type] * 100}% of largest floor = ${fmt(need)} m²`, 'Reg. 55 ข้อ 33');
   }
-  const outside = Math.max(0, ...floors.map((f) => area(diff(f.shape, env.buildable))));
+  // Distinct shapes repeat across floors: compute the setback overlap once per shape object.
+  const outsideCache = new Map<object, number>();
+  const outsideOf = (s: Area) => { if (!s) return 0; let v = outsideCache.get(s); if (v === undefined) { v = area(diff(s, env.buildable)); outsideCache.set(s, v); } return v; };
+  const outside = Math.max(0, ...floors.map((f) => outsideOf(f.shape)));
   add('setback', isHigh ? 'Setback 6 m from boundaries & road' : 'Building lines (Reg. 55)', outside < 0.5, outside < 0.5 ? 'inside' : `${fmt(outside, 1)} m² over`, isHigh ? '≥ 6 m all sides' : 'front ข้อ 41, sides 3 m', isHigh ? 'Reg. 33 ข้อ 4' : 'Reg. 55 ข้อ 41, 50');
-  const over = Math.max(0, ...floors.map((f) => area(diff(f.shape, heightPlaneRegion(site, f.top)))));
+  // Fast path: if every vertex is ≥ 2 m beyond the plane's reach, the floor is inside (2 m covers road bends); else exact diff.
+  const overOf = (f: Floor) => {
+    if (!f.shape) return 0;
+    const r = f.top / GENERAL.heightPlaneRatio.value - input.roadWidth / 2;
+    const dMin = Math.min(...turf.coordAll(f.shape).map((p) => distToLineM(p, site.roadLine)));
+    return dMin >= r + 2 ? 0 : area(diff(f.shape, heightPlaneRegion(site, f.top)));
+  };
+  const over = Math.max(0, ...floors.map(overOf));
   add('plane', 'Height vs road (2 × distance to far side)', over < 0.5, over < 0.5 ? `${fmt(height, 1)} m, within plane` : `${fmt(over, 1)} m² above plane`, 'H ≤ 2 × d', 'Reg. 55 ข้อ 44');
   if (isHigh) {
     const roadNeed = gfa > HIGH_RISE.roadMinLarge.largeArea ? HIGH_RISE.roadMinLarge.value : HIGH_RISE.roadMin.value;

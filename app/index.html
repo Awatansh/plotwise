@@ -2,76 +2,97 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <link rel="icon" href="data:," />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3' y='9' width='10' height='5' fill='%23111'/%3E%3Crect x='5' y='5' width='6' height='3' fill='%23111'/%3E%3Crect x='6.5' y='2' width='3' height='2' fill='%23ff4f00'/%3E%3C/svg%3E" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Plot Feasibility · Bangkok พ.5</title>
-  <meta name="description" content="What can you build on a Bangkok plot? Zoning + building-control envelope and concept designs in 3D." />
+  <meta name="description" content="What can you build on a Bangkok plot? Zoning and building-control allowed space with concept designs, in 3D." />
 </head>
 <body>
+  <div id="loader" class="loader" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0">
+    <div class="loader-inner">
+      <div class="stack" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="wordmark">Plot Feasibility</div>
+      <div class="bar"><span id="loaderBar"></span></div>
+      <div class="loader-step" id="loaderStep">Loading map</div>
+      <button id="loaderRetry" class="ghost" hidden type="button">Retry</button>
+    </div>
+  </div>
+
   <header class="top">
-    <div class="brand"><b>Plot Feasibility</b> <span>Bangkok · zone พ.5 · 2013 Comprehensive Plan + Building Control Act</span></div>
+    <div class="brand"><b>Plot Feasibility</b><span class="sep"></span><span>Bangkok · Zone พ.5 · 2013 Comprehensive Plan + Building Control Act</span></div>
     <div class="status" id="status" role="status" aria-live="polite"></div>
   </header>
+
   <main class="layout">
     <aside class="panel left" aria-label="Inputs">
-      <section>
-        <h2>1 · Plot</h2>
+      <section class="step" id="step1">
+        <h2><em>01</em> Plot</h2>
         <div class="row">
-          <button id="btnDraw" type="button">Draw plot</button>
-          <button id="btnDemo" type="button" class="ghost">Demo plot</button>
+          <button id="btnDraw" type="button">Draw a plot</button>
+          <button id="btnDemo" type="button" class="ghost">Use demo plot</button>
         </div>
-        <p class="hint" id="drawHint">Click on the map to place corners. Double-click (or click the first point) to finish. Drag corners or midpoints to edit.</p>
+        <p class="hint" id="drawHint">Drag the white corners on the map to reshape. Drag a midpoint to add a corner.</p>
         <dl class="kv" id="plotInfo"></dl>
       </section>
-      <section>
-        <h2>2 · Road it faces</h2>
-        <p class="hint">Picked automatically (nearest main road). Click another road on the map to change it.</p>
+      <section class="step" id="step2">
+        <h2><em>02</em> Road it faces</h2>
         <dl class="kv" id="roadInfo"></dl>
-        <label class="field">Right-of-way width (เขตทาง), m
-          <input id="roadWidth" type="number" min="3" max="80" step="0.5" value="20" />
+        <label class="field" for="roadWidth">Right-of-way width (เขตทาง)
+          <span class="input-unit"><input id="roadWidth" type="number" min="3" max="80" step="0.5" value="20" inputmode="decimal" /><span>m</span></span>
         </label>
         <p class="hint" id="roadWidthNote"></p>
+        <p class="hint">Tip: click any road on the map to switch.</p>
       </section>
-      <section>
-        <h2>3 · Building type</h2>
+      <section class="step" id="step3">
+        <h2><em>03</em> Building type</h2>
         <div class="seg" role="radiogroup" aria-label="Building type">
-          <label><input type="radio" name="type" value="condo" checked /> Condominium</label>
-          <label><input type="radio" name="type" value="office" /> Office</label>
+          <label><input type="radio" name="type" value="condo" checked /><span>Condominium</span></label>
+          <label><input type="radio" name="type" value="office" /><span>Office</span></label>
         </div>
       </section>
       <section>
-        <h2>Allowed space shown for</h2>
-        <div class="seg" role="radiogroup" aria-label="Rulebook">
-          <label><input type="radio" name="book" value="high" checked /> High-rise (≥ 23 m or ≥ 10,000 m²)</label>
-          <label><input type="radio" name="book" value="low" /> Low-rise (&lt; 23 m and &lt; 10,000 m²)</label>
+        <h2>View</h2>
+        <div class="seg" role="radiogroup" aria-label="Rulebook for allowed space">
+          <label title="Buildings ≥ 23 m tall or ≥ 10,000 m² (Reg. 33)"><input type="radio" name="book" value="high" checked /><span>High-rise rules</span></label>
+          <label title="Buildings under 23 m and under 10,000 m² (Reg. 55)"><input type="radio" name="book" value="low" /><span>Low-rise rules</span></label>
         </div>
-        <label class="check"><input type="checkbox" id="showEnv" checked /> Show allowed space</label>
-        <label class="check"><input type="checkbox" id="showCtx" checked /> Show surrounding buildings</label>
-      </section>
-      <section class="legend" aria-label="Legend">
-        <div><i style="background:#16a34a"></i> Buildable footprint (after setbacks)</div>
-        <div><i style="background:#f97316"></i> Plot edge facing the road</div>
-        <div><i style="background:#60a5fa"></i> Allowed space, full floor</div>
-        <div><i style="background:#a855f7"></i> Allowed space cut by height-vs-road plane</div>
-        <div><i style="background:#facc15"></i> Selected road</div>
+        <label class="check"><input type="checkbox" id="showEnv" checked /> Allowed space</label>
+        <label class="check"><input type="checkbox" id="showCtx" checked /> Surrounding buildings</label>
+        <button id="btnView" type="button" class="ghost small">Recenter view</button>
       </section>
     </aside>
-    <div id="map" aria-label="3D map"></div>
+
+    <div class="mapwrap">
+      <div id="map" aria-label="3D map of the site"></div>
+      <div class="chip" id="chip" role="note"><span id="chipText">Drag the corners to reshape the plot. Click a road to change it.</span><button type="button" aria-label="Dismiss tip" id="chipClose">×</button></div>
+      <div class="legend" aria-label="Legend">
+        <div><i class="sw plot"></i>Plot</div>
+        <div><i class="sw front"></i>Edge facing road</div>
+        <div><i class="sw buildable"></i>Buildable ground</div>
+        <div><i class="sw env"></i>Allowed space</div>
+        <div><i class="sw cut"></i>Cut by height-vs-road rule</div>
+        <div><i class="sw design"></i>Selected design</div>
+      </div>
+    </div>
+
     <aside class="panel right" aria-label="Results">
-      <section>
-        <h2>Rules that apply</h2>
-        <table class="rules" id="rules"></table>
-      </section>
-      <section>
-        <h2>What the rules allow</h2>
-        <dl class="kv" id="limits"></dl>
-      </section>
+      <section class="summary" id="summary" aria-live="polite"></section>
       <section>
         <h2>Concept designs</h2>
         <div id="designs"></div>
       </section>
+      <section>
+        <h2>What the rules allow</h2>
+        <div id="limits"></div>
+      </section>
+      <section>
+        <details open>
+          <summary><h2>Rules that apply</h2></summary>
+          <table class="rules" id="rules"></table>
+        </details>
+      </section>
       <section class="foot">
-        <p>Concept feasibility only, not a permit check. Sources and assumptions: <a href="https://github.com/Awatansh/" target="_blank" rel="noopener" id="repoLink">repo</a>. Map © OpenStreetMap contributors, OpenFreeMap; buildings & roads © Overture Maps Foundation (ODbL/CDLA).</p>
+        <p>Concept feasibility only, not a permit check. Map © OpenStreetMap contributors · OpenFreeMap. Buildings & roads © Overture Maps Foundation.</p>
       </section>
     </aside>
   </main>

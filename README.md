@@ -14,7 +14,24 @@ npm install
 npm run dev      # http://localhost:5173
 npm test         # engine unit tests (vitest)
 npm run build    # static site in app/dist
+npm run preview  # serve the build, then in a second terminal:
+node verify.mjs  # Playwright KPI suite (22 checks, uses installed Chrome)
 ```
+
+## Verification
+`app/verify.mjs` drives the built site in headless Chrome. It checks these 22 KPIs:
+- the loader appears and then hides
+- the context buildings use the house style and render, and the basemap's own buildings are hidden
+- every layer renders
+- dragging a corner and drawing a new plot both work
+- clicking a road changes the governing road
+- switching type, a narrow road, an over-limit design and the low-rise toggle each change the result
+- recompute time, and no main-thread blocking while dragging
+- invalid input is handled
+- mobile layout has no overflow
+- no console errors
+
+The rules engine runs in a Web Worker, so dragging stays smooth.
 
 ## How it works
 - **Rules as data:** `app/src/rules/pho5.ts`. Every number cites its article. The research and sources are in `research/rules.md`, and the PDFs are in `research/sources/`.

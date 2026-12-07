@@ -7,8 +7,8 @@ import * as turf from '@turf/turf';
 import type { Feature, FeatureCollection, LineString, Polygon, Position } from 'geojson';
 import { TerraDraw, TerraDrawPolygonMode, TerraDrawSelectMode } from 'terra-draw';
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
-import { analyseSite, type Site } from './engine/envelope';
-import { DEFAULT_PARAMS, generateDesign, towerPlate, type Design, type DesignKind, type DesignParams } from './engine/designs';
+import type { Site, SiteInput } from './engine/envelope';
+import { DEFAULT_PARAMS, towerPlate, type Design, type DesignKind, type DesignParams } from './engine/designs';
 import { area, ringEdges } from './engine/geom';
 import { DEFAULT_ROW, FLOOR_HEIGHT, GENERAL, HIGH_RISE, PODIUM_FLOOR_HEIGHT, SOURCES, ZONE, type BuildingType } from './rules/pho5';
 
@@ -18,6 +18,9 @@ const DEMO_ROAD = '94d99c91-c8b9-4025-bdd3-73b918c0c4fa'; // Silom Road segment
 const PUBLIC_ROAD = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street']);
 const MINOR = new Set(['residential', 'unclassified', 'living_street']);
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
+const VIEW = { pitch: 58, bearing: -25 };
+const USER_ROAD_MAX = 250; // m from plot centroid; farther roads cannot govern the plot's height plane
+const C = { ink: '#111111', acc: '#ff4f00', ctx: '#ecebe6', ctxEst: '#e2e0da', env: '#2563eb', cut: '#7c3aed', buildable: '#16a34a', design: '#262626', podium: '#77736d', bad: '#c8102e' } as const;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fmt = (n: number, d = 0) => n.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
 
@@ -37,30 +40,58 @@ let site: Site | null = null;
 let designs: Record<DesignKind, Design> | null = null;
 let roads: Feature<LineString>[] = [];
 const ctxCentroids: { id: string; p: Position }[] = [];
+const timings: number[] = [];
+
+// ---------- loader ----------
+const STAGES = ['Loading map', 'Loading site data', 'Building 3D context', 'Applying the rules'];
+let loaded = false;
+function stage(i: number) {
+  $('loaderStep').textContent = STAGES[i] ?? '';
+  $('loaderBar').style.width = `${((i + 1) / (STAGES.length + 1)) * 100}%`;
+  $('loader').setAttribute('aria-valuenow', String(i + 1));
+}
+function loaderDone() {
+  if (loaded) return;
+  loaded = true;
+  $('loaderBar').style.width = '100%';
+  setTimeout(() => $('loader').classList.add('done'), 250);
+}
+function loaderFail(msg: string) {
+  $('loader').classList.add('err');
+  $('loaderStep').textContent = msg;
+  $('loaderRetry').hidden = false;
+}
+$('loaderRetry').onclick = () => location.reload();
+stage(0);
+setTimeout(() => { if (!loaded) loaderFail('This is taking too long. Check your connection.'); }, 30000);
 
 // ---------- map ----------
 maplibregl.setWorkerUrl(workerUrl); // bundlers move the module, so point MapLibre at its worker asset
 const map = new maplibregl.Map({
   container: 'map',
-  style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: [100.5307, 13.7275], zoom: 17, pitch: 58, bearing: -25, maxPitch: 75,
+  style: 'https://tiles.openfreemap.org/styles/positron',
+  center: [100.5307, 13.7275], zoom: 17, ...VIEW, maxPitch: 75,
   canvasContextAttributes: { antialias: true },
+  attributionControl: { compact: true },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
-map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
+map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
 let draw: TerraDraw;
 
 map.on('load', async () => {
+  stage(1);
   for (const l of map.getStyle().layers) if (l.id.includes('building')) map.setLayoutProperty(l.id, 'visibility', 'none');
-  setStatus('Loading site data…');
+  map.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.35, position: [1.2, 210, 35] });
+  map.setSky({ 'sky-color': '#f6f5f1', 'horizon-color': '#ffffff', 'fog-color': '#f6f5f1', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.7 });
   let b: FeatureCollection, r: FeatureCollection;
   try {
     [b, r] = await Promise.all([fetchJSON('./data/buildings.geojson'), fetchJSON('./data/roads.geojson')]);
   } catch {
-    setStatus('Could not load site data. Reload the page.', true);
+    loaderFail('Could not load site data.');
     return;
   }
+  stage(2);
   prepContext(b);
   roads = (r.features as Feature<LineString>[]).filter((f) => f.geometry?.type === 'LineString' && PUBLIC_ROAD.has(f.properties!.class));
 
@@ -69,29 +100,32 @@ map.on('load', async () => {
   for (const id of ['selroad', 'front', 'buildable', 'env', 'design']) map.addSource(id, { type: 'geojson', data: EMPTY });
 
   map.addLayer({ id: 'ctx', type: 'fill-extrusion', source: 'ctx', paint: {
-    'fill-extrusion-color': ['case', ['get', 'est'], '#cbd5e1', '#e2e8f0'],
-    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.85 } });
-  map.addLayer({ id: 'roads-hit', type: 'line', source: 'roads', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 16 } });
-  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', paint: { 'line-color': '#facc15', 'line-width': 5, 'line-opacity': 0.9 } });
-  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': '#16a34a', 'fill-opacity': 0.45 } });
-  map.addLayer({ id: 'front', type: 'line', source: 'front', paint: { 'line-color': '#f97316', 'line-width': 5 } });
+    'fill-extrusion-color': ['case', ['get', 'est'], C.ctxEst, C.ctx],
+    'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 0.8, 'fill-extrusion-vertical-gradient': true } });
+  map.addLayer({ id: 'roads-hit', type: 'line', source: 'roads', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 18 } });
+  map.addLayer({ id: 'selroad', type: 'line', source: 'selroad', layout: { 'line-cap': 'round' }, paint: { 'line-color': C.ink, 'line-width': 3, 'line-dasharray': [2, 1.5] } });
+  map.addLayer({ id: 'buildable', type: 'fill', source: 'buildable', paint: { 'fill-color': C.buildable, 'fill-opacity': 0.28 } });
+  map.addLayer({ id: 'front', type: 'line', source: 'front', paint: { 'line-color': C.acc, 'line-width': 5 } });
   map.addLayer({ id: 'design', type: 'fill-extrusion', source: 'design', paint: {
-    'fill-extrusion-color': ['case', ['get', 'bad'], '#ef4444', ['get', 'podium'], '#57534e', '#f59e0b'],
-    'fill-extrusion-height': ['-', ['get', 'top'], 0.35], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 1 } });
+    'fill-extrusion-color': ['case', ['get', 'bad'], C.bad, ['get', 'podium'], C.podium, C.design],
+    'fill-extrusion-height': ['-', ['get', 'top'], 0.4], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
   map.addLayer({ id: 'env', type: 'fill-extrusion', source: 'env', paint: {
-    'fill-extrusion-color': ['case', ['get', 'cut'], '#a855f7', '#60a5fa'],
-    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.22 } });
+    'fill-extrusion-color': ['case', ['get', 'cut'], C.cut, C.env],
+    'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.16 } });
 
   map.on('click', 'roads-hit', onRoadClick);
   map.on('mouseenter', 'roads-hit', () => { if (!drawing()) map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'roads-hit', () => { map.getCanvas().style.cursor = ''; });
 
+  stage(3);
   setupDraw();
   buildDesignCards();
   const fromHash = readHash();
   if (fromHash) loadPlot(fromHash.plot, fromHash.road, fromHash.width, fromHash.type);
   else loadPlot(DEMO_PLOT, DEMO_ROAD);
+  map.once('idle', loaderDone);
 });
+map.on('error', (e) => { if (!map.loaded() && !loaded && !map.isStyleLoaded()) loaderFail('The map could not load.'); console.warn(e.error?.message); });
 
 async function fetchJSON(url: string): Promise<FeatureCollection> {
   const r = await fetch(url);
@@ -116,8 +150,15 @@ function setupDraw() {
   draw = new TerraDraw({
     adapter: new TerraDrawMapLibreGLAdapter({ map }),
     modes: [
-      new TerraDrawPolygonMode(),
-      new TerraDrawSelectMode({ flags: { polygon: { feature: { draggable: true, coordinates: { midpoints: true, draggable: true, deletable: true } } } } }),
+      new TerraDrawPolygonMode({ styles: { fillColor: C.acc, fillOpacity: 0.12, outlineColor: C.acc, outlineWidth: 2, closingPointColor: '#ffffff', closingPointOutlineColor: C.acc, closingPointWidth: 6, closingPointOutlineWidth: 2 } }),
+      new TerraDrawSelectMode({
+        flags: { polygon: { feature: { draggable: true, coordinates: { midpoints: true, draggable: true, deletable: true } } } },
+        styles: {
+          selectedPolygonColor: C.ink, selectedPolygonFillOpacity: 0.04, selectedPolygonOutlineColor: C.ink, selectedPolygonOutlineWidth: 2,
+          selectionPointColor: '#ffffff', selectionPointOutlineColor: C.ink, selectionPointWidth: 6, selectionPointOutlineWidth: 2,
+          midPointColor: C.ink, midPointOutlineColor: '#ffffff', midPointWidth: 3, midPointOutlineWidth: 1,
+        },
+      }),
     ],
   });
   draw.start();
@@ -130,8 +171,8 @@ function setupDraw() {
     state.plotId = String(id);
     draw.setMode('select');
     draw.selectFeature(id);
+    setDrawingUi(false);
     readPlotFromDraw();
-    $('btnDraw').textContent = 'Draw plot';
   });
   draw.on('change', (ids, type) => {
     if (type === 'update' && state.plotId && ids.includes(state.plotId)) readPlotFromDraw();
@@ -141,19 +182,41 @@ function setupDraw() {
     setTimeout(() => { if (state.plotId && draw.getMode() === 'select' && draw.getSnapshotFeature(state.plotId)) draw.selectFeature(state.plotId); }, 0);
   });
 
-  $('btnDraw').onclick = () => {
-    if (drawing()) { draw.setMode('select'); $('btnDraw').textContent = 'Draw plot'; if (state.plot) loadPlot(state.plot.geometry.coordinates[0], state.roadId); return; }
-    draw.clear(); state.plotId = null;
-    draw.setMode('polygon');
-    $('btnDraw').textContent = 'Cancel';
-    setStatus('Drawing: click corners, double-click to finish');
-  };
-  $('btnDemo').onclick = () => loadPlot(DEMO_PLOT, DEMO_ROAD);
+  $('btnDraw').onclick = () => (drawing() ? cancelDrawing() : startDrawing());
+  $('btnDemo').onclick = () => { cancelDrawing(false); loadPlot(DEMO_PLOT, DEMO_ROAD); };
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawing()) cancelDrawing(); });
 }
 
 const drawing = () => draw?.getMode() === 'polygon';
 
-function loadPlot(coords: Position[], roadId: string | null, width?: number, type?: BuildingType) {
+function startDrawing() {
+  draw.clear(); state.plotId = null;
+  draw.setMode('polygon');
+  setDrawingUi(true);
+}
+
+function cancelDrawing(restore = true) {
+  if (!drawing()) return;
+  draw.setMode('select');
+  setDrawingUi(false);
+  if (restore && state.plot) loadPlot(state.plot.geometry.coordinates[0], state.roadId, state.widthEdited ? state.roadWidth : undefined, undefined, false);
+}
+
+function setDrawingUi(on: boolean) {
+  const btn = $('btnDraw');
+  btn.textContent = on ? 'Cancel drawing' : 'Draw a plot';
+  btn.classList.toggle('active', on);
+  const chip = $('chip');
+  chip.classList.remove('hide');
+  chip.classList.toggle('drawing', on);
+  $('chipText').textContent = on
+    ? 'Click to place each corner. Click the first corner to finish. Esc to cancel.'
+    : 'Drag the corners to reshape the plot. Click a road to change it.';
+  setStatus(on ? 'Drawing a new plot' : '');
+}
+$('chipClose').onclick = () => $('chip').classList.add('hide');
+
+function loadPlot(coords: Position[], roadId: string | null, width?: number, type?: BuildingType, fly = true) {
   draw.setMode('select');
   draw.clear();
   const id = crypto.randomUUID();
@@ -164,9 +227,18 @@ function loadPlot(coords: Position[], roadId: string | null, width?: number, typ
   if (type) { state.type = type; (document.querySelector(`input[name=type][value=${type}]`) as HTMLInputElement).checked = true; }
   draw.selectFeature(id);
   readPlotFromDraw();
-  const bb = turf.bbox(turf.polygon([coords]));
-  map.fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: 220, pitch: 58, bearing: -25, maxZoom: 17.4, duration: 600 });
+  if (fly) recenter();
 }
+
+function recenter() {
+  if (!state.plot) return;
+  const bb = turf.bbox(state.plot);
+  const narrow = map.getContainer().clientWidth < 700;
+  // Extra top padding: pitched view puts tall designs above the plot.
+  const padding = narrow ? { top: 230, bottom: 30, left: 50, right: 50 } : { top: 300, bottom: 110, left: 180, right: 180 };
+  map.fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding, ...VIEW, maxZoom: narrow ? 16.4 : 17.4, duration: 600 });
+}
+$('btnView').onclick = recenter;
 
 function readPlotFromDraw() {
   if (!state.plotId) return;
@@ -178,8 +250,12 @@ function readPlotFromDraw() {
 
 // ---------- road ----------
 function onRoadClick(e: MapLayerMouseEvent) {
-  if (drawing() || !e.features?.length) return;
-  state.roadId = e.features[0].properties!.id;
+  if (drawing() || !e.features?.length || !state.plot) return;
+  const r = roads.find((x) => x.properties!.id === e.features![0].properties!.id);
+  if (!r) return;
+  const d = turf.pointToLineDistance(turf.centroid(state.plot), r, { units: 'meters' });
+  if (d > USER_ROAD_MAX) { setStatus(`That road is ${fmt(d)} m from the plot. Pick one within ${USER_ROAD_MAX} m.`, true); return; }
+  state.roadId = r.properties!.id;
   state.widthEdited = false;
   schedule();
 }
@@ -187,7 +263,7 @@ function onRoadClick(e: MapLayerMouseEvent) {
 function pickRoad(plot: Feature<Polygon>): Feature<LineString> | null {
   const c = turf.centroid(plot).geometry.coordinates;
   const cur = roads.find((r) => r.properties!.id === state.roadId);
-  if (cur && turf.pointToLineDistance(c, cur, { units: 'meters' }) < 150) return cur;
+  if (cur && turf.pointToLineDistance(c, cur, { units: 'meters' }) <= USER_ROAD_MAX) return cur;
   let best: Feature<LineString> | null = null, bd = Infinity;
   for (const r of roads) {
     // Prefer main roads: penalise minor ones by 25 m.
@@ -208,31 +284,65 @@ function compute() {
   if (!plot) return;
   const t0 = performance.now();
   const problem = validatePlot(plot);
-  if (problem) { setStatus(problem, true); return; }
+  if (problem) { setStatus(problem, true); showError(problem); loaderDone(); return; }
   const road = pickRoad(plot);
-  if (!road) { setStatus('No public road within 400 m. This tool covers the Silom–Sathorn demo area only.', true); return; }
+  if (!road) { const m = 'No public road within 400 m. This tool covers the Silom–Sathorn demo area.'; setStatus(m, true); showError(m); loaderDone(); return; }
   if (!state.widthEdited) state.roadWidth = DEFAULT_ROW[road.properties!.class] ?? 10;
-  ($('roadWidth') as HTMLInputElement).value = String(state.roadWidth);
+  const rw = $('roadWidth') as HTMLInputElement;
+  if (document.activeElement !== rw) rw.value = String(state.roadWidth);
   try {
-    site = analyseSite({ plot, road, roadWidth: state.roadWidth, type: state.type });
-    designs = { tower: generateDesign(site, state.params.tower), slab: generateDesign(site, state.params.slab) };
+    const input = { plot, road, roadWidth: state.roadWidth, type: state.type };
+    pending = { id: ++jobSeq, input, params: state.params, road, t0 };
+    pump();
   } catch (err) {
     console.error(err);
-    setStatus('Could not compute this plot shape. Try moving a corner.', true);
-    return;
   }
-  render(road);
-  writeHash();
-  setStatus(`Updated in ${fmt(performance.now() - t0)} ms`);
 }
+
+// One job in flight; newer requests replace any queued one, so results never lag behind a drag.
+const engine = new Worker(new URL('./engine/worker.ts', import.meta.url), { type: 'module' });
+let jobSeq = 0, busy = false;
+type Job = { id: number; input: SiteInput; params: Record<DesignKind, DesignParams>; road: Feature<LineString>; t0: number };
+let pending: Job | null = null;
+let inflight: Job | null = null;
+function pump() {
+  if (busy || !pending) return;
+  const job = pending; inflight = job; pending = null; busy = true;
+  engine.postMessage({ id: job.id, input: job.input, params: job.params });
+}
+engine.onmessage = (e: MessageEvent<{ id: number; site?: Site; designs?: Record<DesignKind, Design>; ms?: number; error?: string }>) => {
+  busy = false;
+  const job = inflight; inflight = null;
+  if (job) {
+    if (e.data.error || !e.data.site) {
+      console.warn(e.data.error);
+      const m = 'Could not compute this plot shape. Try moving a corner.';
+      setStatus(m, true); showError(m); loaderDone();
+    } else {
+      site = e.data.site; designs = e.data.designs!;
+      render(job.road);
+      writeHash();
+      const ms = performance.now() - job.t0;
+      timings.push(ms);
+      setStatus(`Updated in ${fmt(ms)} ms`);
+    }
+  }
+  pump();
+};
+engine.onerror = (e) => { busy = false; console.warn('engine worker', e.message); setStatus('Engine failed to start. Reload the page.', true); };
 
 function validatePlot(plot: Feature<Polygon>): string | null {
   if (plot.geometry.coordinates[0].length < 4) return 'A plot needs at least 3 corners';
-  if (turf.kinks(plot).features.length) return 'Plot outline crosses itself. Drag a corner to fix it.';
+  if (turf.kinks(plot).features.length) return 'The plot outline crosses itself. Drag a corner to fix it.';
   const a = turf.area(plot);
-  if (a < 100) return `Plot is too small (${fmt(a)} m²)`;
-  if (a > 200000) return 'Plot is larger than 20 ha. Draw a single development plot.';
+  if (a < 100) return `The plot is too small (${fmt(a)} m²)`;
+  if (a > 200000) return 'The plot is larger than 20 ha. Draw a single development plot.';
   return null;
+}
+
+function showError(msg: string) {
+  $('summary').className = 'summary bad';
+  $('summary').innerHTML = `<div class="eyebrow">Can't evaluate this plot</div><div class="verdict"><b>${msg}</b></div>`;
 }
 
 // ---------- render ----------
@@ -253,11 +363,30 @@ function render(road: Feature<LineString>) {
   src('design').setData({ type: 'FeatureCollection', features: d.floors.flatMap((f) => f.shape ? [{ ...f.shape, properties: { base: f.base, top: f.top, podium: f.podium, bad: planeBad } }] : []) });
   const ids = ctxCentroids.filter((c) => turf.booleanPointInPolygon(c.p, s.input.plot)).map((c) => c.id);
   map.setFilter('ctx', ['!', ['in', ['get', 'id'], ['literal', ids]]]);
+  ['step1', 'step2', 'step3'].forEach((id) => $(id).classList.add('done'));
 
+  renderSummary(env);
   renderPlotInfo(road);
   renderRules();
   renderLimits(env);
   updateDesignCards();
+}
+
+function renderSummary(env: Site['high']) {
+  const s = site!, d = designs![state.selected];
+  const best = Object.values(designs!).filter((x) => x.pass).sort((a, b) => b.gfa - a.gfa)[0];
+  const el = $('summary');
+  el.className = `summary${d.pass ? '' : ' bad'}`;
+  const fails = d.checks.filter((c) => !c.ok).length;
+  el.innerHTML = `
+    <div class="eyebrow">On this ${fmt(s.plotArea)} m² plot you can build up to</div>
+    <div class="headline">${fmt(env.maxGFA)} m² <small>floor area · FAR ${ZONE.far.value} : 1</small></div>
+    <div class="sub">
+      <div><b>${fmt(Math.min(env.maxHeight, 999), 0)} m</b><span>max height in allowed space</span></div>
+      <div><b>${fmt(area(env.buildable))} m²</b><span>buildable ground</span></div>
+      <div><b>${best ? fmt(best.gfa / s.plotArea, 2) : '–'}</b><span>best passing design FAR</span></div>
+    </div>
+    <div class="verdict">${d.name}: <b>${d.pass ? `passes all ${d.checks.length} checks` : `fails ${fails} of ${d.checks.length} checks`}</b>${s.highRiseAllowed.ok ? '' : ' · high-rise not allowed here'}</div>`;
 }
 
 function kv(el: HTMLElement, rows: [string, string, boolean?][]) {
@@ -267,16 +396,16 @@ function kv(el: HTMLElement, rows: [string, string, boolean?][]) {
 function renderPlotInfo(road: Feature<LineString>) {
   const s = site!;
   kv($('plotInfo'), [
-    ['Plot area', `${fmt(s.plotArea)} m² (${fmt(s.plotArea / 1600, 2)} rai)`, true],
+    ['Plot area', `${fmt(s.plotArea)} m² · ${fmt(s.plotArea / 1600, 2)} rai`, true],
     ['Corners', String(s.input.plot.geometry.coordinates[0].length - 1)],
     ['Road frontage', `${fmt(s.frontage, 1)} m`],
-    ['Zone', `${ZONE.code} (assumed, verify with BMA)`],
+    ['Zone', `${ZONE.code} (assumed)`],
   ]);
   const p = road.properties!;
-  kv($('roadInfo'), [['Road', p.name ?? '(unnamed)'], ['Class (Overture)', p.class]]);
+  kv($('roadInfo'), [['Road', p.name ?? '(unnamed)'], ['Class', p.class]]);
   $('roadWidthNote').textContent = state.widthEdited
     ? 'Using your width.'
-    : `Default for a ${p.class} road: ${DEFAULT_ROW[p.class] ?? 10} m. Replace it with the surveyed right-of-way.`;
+    : `Default for a ${p.class} road. Replace with the surveyed right-of-way.`;
 }
 
 function frontText(w: number): string {
@@ -307,17 +436,17 @@ function renderRules() {
 
 function renderLimits(env: Site['high']) {
   const s = site!;
-  const binding = env.geometricGFA < env.maxGFA ? 'Setbacks + height plane (shape)' : 'FAR (floor area cap)';
+  const binding = env.geometricGFA < env.maxGFA ? 'Setbacks + height plane' : 'FAR cap';
   $('limits').innerHTML = !s.highRiseAllowed.ok
-    ? `<div class="warn">High-rise not allowed: ${s.highRiseAllowed.reason}. Designs use the low-rise rulebook.</div>` : '';
-  const dl = document.createElement('dl'); dl.className = 'kv';
+    ? `<div class="warn">High-rise not allowed: ${s.highRiseAllowed.reason}. Designs use the low-rise rules.</div>` : '';
+  const dl = document.createElement('dl'); dl.className = 'kv'; dl.style.marginTop = '0';
   kv(dl, [
     ['Max floor area (FAR)', `${fmt(env.maxGFA)} m²`, true],
     ['Buildable footprint', `${fmt(area(env.buildable))} m²`],
     ['Max height in allowed space', `${fmt(env.maxHeight, 1)} m`],
-    ['Floor area if allowed space were full', `${fmt(env.geometricGFA)} m²`],
+    ['Floor area if space were full', `${fmt(env.geometricGFA)} m²`],
     ['What limits it', binding],
-    ['Rulebook shown', env.rulebook === 'high' ? 'High-rise (Reg. 33)' : 'Low-rise (Reg. 55)'],
+    ['Rules shown', env.rulebook === 'high' ? 'High-rise (Reg. 33)' : 'Low-rise (Reg. 55)'],
     ['Setback per edge', env.setbacks.map((x) => fmt(x, 1)).join(' / ') + ' m'],
   ]);
   $('limits').appendChild(dl);
@@ -326,7 +455,7 @@ function renderLimits(env: Site['high']) {
 // ---------- design cards ----------
 function ctl(k: string, label: string, min: number, max: number, step: number, v: number) {
   return `<div class="ctl"><label for="ctl-${k}-${min}">${label}</label><output data-k="${k}-out">${v}</output>
-    <input id="ctl-${k}-${min}" data-k="${k}" type="range" min="${min}" max="${max}" step="${step}" value="${v}" style="grid-column:1/3" /></div>`;
+    <input id="ctl-${k}-${min}" data-k="${k}" type="range" min="${min}" max="${max}" step="${step}" value="${v}" /></div>`;
 }
 
 function buildDesignCards() {
@@ -336,27 +465,29 @@ function buildDesignCards() {
     const p = state.params[kind];
     const card = document.createElement('div');
     card.className = 'card'; card.id = `card-${kind}`; card.tabIndex = 0;
+    card.setAttribute('role', 'button');
     card.innerHTML = `
-      <header><h3>${kind === 'tower' ? 'A · Tower on podium' : 'B · Slab block'}</h3><span class="badge" data-k="badge"></span></header>
+      <header><div><h3>${kind === 'tower' ? 'A · Tower on podium' : 'B · Slab block'}</h3><span class="view" data-k="view"></span></div><span class="badge" data-k="badge"></span></header>
       <div class="nums" data-k="nums"></div>
       ${kind === 'tower'
-        ? ctl('podium', 'Podium floors', 0, 10, 1, p.podiumFloors) + ctl('plate', 'Tower floor plate, m²', 300, 2500, 50, 900)
-        : ctl('plate', 'Block depth, m', 10, 40, 1, p.plate)}
-      ${ctl('floors', 'Floors (drag to override)', 1, 120, 1, 1)}
-      <label class="check"><input type="checkbox" data-k="auto" checked /> Auto floors (max allowed)</label>
-      <label class="check"><input type="checkbox" data-k="terrace" ${p.terrace ? 'checked' : ''}/> Step back upper floors to fit height plane</label>
-      <ul class="checks" data-k="checks"></ul>`;
+        ? ctl('podium', 'Podium floors', 0, 10, 1, p.podiumFloors) + ctl('plate', 'Tower floor plate (m²)', 300, 2500, 50, 900)
+        : ctl('plate', 'Block depth (m)', 10, 40, 1, p.plate)}
+      ${ctl('floors', 'Floors', 1, 120, 1, 1)}
+      <label class="check"><input type="checkbox" data-k="auto" checked /> Auto: as many floors as rules allow</label>
+      <label class="check"><input type="checkbox" data-k="terrace" ${p.terrace ? 'checked' : ''}/> Step back upper floors (height-vs-road)</label>
+      <details class="more" data-k="more"><summary data-k="moreSum">Checklist</summary><ul class="checks" data-k="checks"></ul></details>`;
     host.appendChild(card);
     const q = (k: string) => card.querySelector(`[data-k=${k}]`) as HTMLInputElement | null;
     const sel = () => { if (state.selected !== kind) { state.selected = kind; schedule(); } };
     card.addEventListener('click', sel);
-    card.addEventListener('keydown', (e) => { if (e.key === 'Enter') sel(); });
+    card.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === card) sel(); });
     q('podium')?.addEventListener('input', (e) => { p.podiumFloors = +(e.target as HTMLInputElement).value; schedule(); });
     q('plate')!.addEventListener('input', (e) => { p.plate = +(e.target as HTMLInputElement).value; schedule(); });
     q('floors')!.addEventListener('input', (e) => { p.floorsOverride = +(e.target as HTMLInputElement).value; q('auto')!.checked = false; schedule(); });
     q('auto')!.addEventListener('change', (e) => { if ((e.target as HTMLInputElement).checked) p.floorsOverride = null; schedule(); });
     q('terrace')!.addEventListener('change', (e) => { p.terrace = (e.target as HTMLInputElement).checked; schedule(); });
   }
+  ($('card-tower').querySelector('[data-k=more]') as HTMLDetailsElement).open = true;
 }
 
 function updateDesignCards() {
@@ -364,25 +495,31 @@ function updateDesignCards() {
   for (const kind of ['tower', 'slab'] as DesignKind[]) {
     const d = designs[kind], card = $(`card-${kind}`), p = state.params[kind];
     const q = (k: string) => card.querySelector(`[data-k="${k}"]`) as HTMLElement;
-    card.classList.toggle('sel', state.selected === kind);
+    const sel = state.selected === kind;
+    card.classList.toggle('sel', sel);
+    card.setAttribute('aria-pressed', String(sel));
+    q('view').textContent = sel ? 'Shown on map' : 'Click to show on map';
     const b = q('badge'); b.textContent = d.pass ? 'PASS' : 'FAIL'; b.className = `badge ${d.pass ? 'ok' : 'bad'}`;
     q('nums').innerHTML = [
-      [`${fmt(d.gfa)} m²`, 'floor area'], [`${fmt(d.gfa / site.plotArea, 2)} : 1`, 'FAR'], [`${d.floors.length}`, 'floors'],
+      [`${fmt(d.gfa)} m²`, 'floor area'], [`${fmt(d.gfa / site.plotArea, 2)}`, 'FAR'], [`${d.floors.length}`, 'floors'],
       [`${fmt(d.height, 1)} m`, 'height'], [`${fmt((d.footprint / site.plotArea) * 100)}%`, 'site coverage'],
-      [d.units != null ? `~${fmt(d.units)}` : `${fmt(d.gfa * 0.8)} m²`, d.units != null ? 'units (est. 35 m², 75% net)' : 'net office (est. 80%)'],
+      [d.units != null ? `~${fmt(d.units)}` : `${fmt(d.gfa * 0.8)} m²`, d.units != null ? 'units (est.)' : 'net office (est.)'],
     ].map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('');
     const floors = q('floors') as HTMLInputElement;
     if (p.floorsOverride === null && document.activeElement !== floors) floors.value = String(d.floors.length);
-    q('floors-out').textContent = p.floorsOverride === null ? `${d.floors.length} (auto)` : String(p.floorsOverride);
+    q('floors-out').textContent = p.floorsOverride === null ? `${d.floors.length} · auto` : String(p.floorsOverride);
     if (kind === 'tower') {
       q('podium-out').textContent = String(p.podiumFloors);
       const plate = towerPlate(site, p);
-      q('plate-out').textContent = p.plate > 0 ? String(plate) : `${plate} (auto)`;
+      q('plate-out').textContent = p.plate > 0 ? String(plate) : `${plate} · auto`;
       if (p.plate <= 0) (q('plate') as HTMLInputElement).value = String(plate);
     } else q('plate-out').textContent = String(p.plate);
-    q('checks').innerHTML = d.checks.map((c) => `<li><span class="${c.ok ? 'ok' : 'bad'}" aria-label="${c.ok ? 'pass' : 'fail'}">${c.ok ? '✔' : '✘'}</span>
-      <span>${c.label}: <b>${c.actual}</b> <span class="r">(${c.limit} · ${c.source})</span></span></li>`).join('')
-      + `<li><span>ℹ</span><span class="r">Rulebook: ${d.rulebook === 'high' ? 'high-rise (Reg. 33)' : 'low-rise (Reg. 55)'}. Plant ≥ ${fmt(d.openSpace * ZONE.permeableShareOfOpen.value)} m² permeable ground (Plan ข้อ 22).</span></li>`;
+    const fails = d.checks.filter((c) => !c.ok).length;
+    q('moreSum').textContent = fails ? `Checklist · ${fails} failing` : `Checklist · all ${d.checks.length} pass`;
+    if (fails) (q('more') as HTMLDetailsElement).open = true;
+    q('checks').innerHTML = d.checks.map((c) => `<li class="${c.ok ? '' : 'failrow'}" data-check="${c.id}" data-ok="${c.ok}"><span class="${c.ok ? 'ok' : 'bad'}" aria-label="${c.ok ? 'pass' : 'fail'}">${c.ok ? '✓' : '✕'}</span>
+      <span>${c.label}: <b>${c.actual}</b><span class="r">${c.limit} · ${c.source}</span></span></li>`).join('')
+      + `<li><span>i</span><span class="r">Rules: ${d.rulebook === 'high' ? 'high-rise (Reg. 33)' : 'low-rise (Reg. 55)'}. Plant ≥ ${fmt(d.openSpace * ZONE.permeableShareOfOpen.value)} m² permeable ground (Plan ข้อ 22). Units est. at 35 m², 75% net.</span></li>`;
   }
 }
 
@@ -416,3 +553,6 @@ function readHash(): { plot: Position[]; road: string | null; width?: number; ty
 function setStatus(msg: string, err = false) {
   const el = $('status'); el.textContent = msg; el.className = `status${err ? ' err' : ''}`;
 }
+
+// Read-only hooks for the Playwright verification suite (verify.mjs).
+(window as any).__gm = { map, state, timings, get site() { return site; }, get designs() { return designs; }, get draw() { return draw; } };
